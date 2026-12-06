@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Consistency Policy｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-12</div>
+<div class="eyebrow">Paper Deep Read · 一致性蒸馏：把 100 步去噪压成 1 步，同时把多峰动作分布压窄</div>
+<h1>Consistency Policy: Accelerated Visuomotor Policies via Consistency Distillation</h1>
+<p>Aaditya Prasad、Kevin Lin、Jimmy Wu、Linqi Zhou、Jeannette Bohg（Stanford University）· CoRL 2024｜<a href="https://arxiv.org/abs/2405.07503">arXiv:2405.07503</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没发明新的去噪器，只把「同一条概率流 ODE 上两点必到同一终点」写成损失，让学生一次前向就落到终点。真正决定成败的是三个协议细节：只取相邻的 \(t,u\)、把初始噪声方差压小、让 dropout 把一致性项救活。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>机器人上做扩散蒸馏最早的一批工作，目标只有一个：把 EDM 教师的多步去噪压成一次前向。Robomimic Square 单步 .92、三步 .96，对 27 NFE 的 DDPM .93；NFE 27→1，真机延迟 192 ms→21 ms。代价也写在论文自己的 Limitations 里：Tool Hang 单步掉到 .70，Push-T 的两个模态被压成一个。</p>
+<dl>
+<dt>最小可复用件</dt><dd>相邻时间步版的 CTM 目标：\(t-u=1\)、\(s\) 任取、只对 \(t\rightarrow s\) 留梯度，\(\mathcal{L}_{\text{CTM}}=d\left(g_\theta(\mathbf{x}_s^{(t)},s,0;o),g_\theta(\mathbf{x}_s^{(u)},s,0;o)\right)\)，再叠回 DSM 项。配套两件：学生从教师 warm start、新增的 \(s\) 条件 FiLM 零初始化。</dd>
+<dt>主要风险</dt><dd>多模态性在教师那层就已丢失（论文承认 EDM 教师在 Push-T 上偏向一侧），学生只是继承；精细与长程任务退化（Tool Hang −.09）。\(\alpha\)、\(\beta\)、离散化步数 \(N\)、训练轮数均未给出，需自查。</dd>
+<dt>复现门槛</dt><dd>两阶段训练：先训 EDM 教师，再蒸馏，每步学生更新都要跑教师。推理一张 3070 Ti（8 GB）够，真机 15 Hz 下发。真门槛是训练时长与教师质量。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>把 EDM 扩散策略蒸馏成 CTM 学生，单次前向直出动作块；机制可抄，但「一步」换来多模态性收窄与训练成本上升，不是免费加速。</p>
+<p><strong>做了什么</strong>：教师按 EDM 训（\(\boldsymbol{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)、Heun 积分），学生学 \(g_\theta(\mathbf{x}_t,t,s;o)\rightarrow\mathbf{x}_s\)，用「同一条 ODE 上两点须落到同一终点」加原 DSM 损失联合训练；\(t,u\) 取相邻步、\(s\) 任取，是实测最好的组合。</p>
+<p><strong>换来什么</strong>：Square 单步 .92、三步 .96，DDPM 是 .93；NFE 27→1，真机整链路 192 ms→21 ms（9×，纯网络 13.3×）。</p>
+<p><strong>代价</strong>：Tool Hang 单步 .70（DDPM .79），Push-T 单侧模态被抹平，训练更久更不稳；一步采样对初始噪声方差极敏感，必须改低方差采样。</p>
+<h2 id="stage">2 环节定位</h2>
+<p>主命中两格：<strong>生成路径</strong>（多步 ODE 求解换成一次映射）与<strong>去噪步数</strong>（27 → 1 / 3）。<strong>条件与先验</strong>、<strong>动作接口</strong>只是部分涉及：条件仍是 FiLM 注入的两帧图像加末端位姿，动作仍是 Diffusion Policy 的动作块。</p>
+<div class="flowline"><span class="on">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>项</th><th>本文取值</th></tr>
+<tr><td>信号</td><td>同一 ODE 上 \(t\) 与 \(u\) 两点的终点是否一致；教师把 \(\mathbf{x}_t\) 推到 \(\mathbf{x}_u\)</td></tr>
+<tr><td>单位</td><td>整段动作序列 \(\mathbf{x}\in\mathbb{R}^{h\times 10}\)（真机 \(h=16\)；移动平台每步 13 维）</td></tr>
+<tr><td>预算或步数</td><td>1 NFE（单步）或 3 NFE（链式）；基线折算为 27 NFE</td></tr>
+<tr><td>训练是否可免</td><td>不可免：必须先有 EDM 教师；无教师版在 Square 只有 .55</td></tr>
+<tr><td>在线性</td><td>完全因果，只用当前两帧观测；单步推理无迭代、无未来帧</td></tr>
+</table>
+</div>
+<p class="caption">表：接口口径，\(h\) 与动作维度取自论文实现段。</p>
+<p>上游须有收敛的 EDM 教师且其 ODE 确定，这是多模态性丢失的根源；下游须接受 1 NFE 直接进控制器。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>起点是一个部署算术：Diffusion Policy 跑 100 步 DDPM，在 T4 上约 1 秒一次动作生成。准静态抓放能忍，平衡、动态避障、机载算力受限的平台不能。</p>
+<p>更关键的是「少步不等于能减步」这条负结果。同为作者的基线，DDiM 把 100 步压到 15 步后，Tool Hang 从 .79 掉到 .14——按 ParaDiGMS 的 1.6× 折算成 9 NFE 仍是 .14。多步框架允许变步数，但硬减步会崩，所以要蒸馏而不是换采样器。并行采样（Picard 迭代）作者也没走，理由是显存：机器人端算力常被其他进程占着，批窗口一缩加速比就没了。</p>
+<p>目标是两条约束同时成立：<strong>保住 Diffusion Policy 的成功率</strong>，把推理压到单次前向。<strong>本页判断</strong>：这在「单任务、两帧观测、动作块」设定内达成了，但对比全锁在「同架构、同输入输出格式」内，证明的是蒸馏这一步有效，不是这个策略类更强。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig-onestep.png" alt="单步生成示意：一团带噪候选动作序列经一次映射落到唯一一条动作序列">
+<p class="caption">Figure 1：左侧是 \((x_T,T)\) 处一团带噪候选动作序列，一次映射后直接落到右侧 \((x_0,0)\) 的单条动作序列。</p>
+
+<h3>4.1 输入、时间表征与概率流 ODE</h3>
+<p>输入沿用 Diffusion Policy：两帧观测（第三人称 + 腕部，84×84 或 256×256）、末端位姿、夹爪宽度；输出长度 16 的动作块，每步 10 维（位置 3 + 旋转 6 + 夹爪 1）。<strong>没有语言输入</strong>，一策略一任务。</p>
+<p>生成过程写成概率流 ODE（PFODE），前向加噪、反向去噪：</p>
+\[ \mathrm{d}\mathbf{x}_t=\left[\boldsymbol{\mu}(\mathbf{x}_t,t)-\tfrac{1}{2}\sigma(t)^2\nabla\log p_t(\mathbf{x}_t\mid o)\right]\mathrm{d}t \]
+<p>按 EDM 取 \(\boldsymbol{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)，使 \(t\) 足够大时边缘分布逼近标准正态。采样带噪点只需 \(\mathbf{x}_t=\mathbf{x}_0+t\boldsymbol{\epsilon}\)，\(\mathbf{x}_0\) 来自示范数据；送进网络前归一化到单位方差。</p>
+
+<h3>4.2 教师：EDM 与去噪分数匹配</h3>
+<p>教师 \(s_\phi(\mathbf{x}_t,t;o)\) 直接回归 \(\mathbf{x}_0\)，其输出定义 ODE 的导数：</p>
+\[ \frac{\mathrm{d}\mathbf{x}_t}{\mathrm{d}t}=-\frac{\mathbf{x}_t-s_\phi(\mathbf{x}_t,t;o)}{t} \]
+<p>训练用 DSM 损失配 pseudo-Huber 度量，后者在 \(l_1\) 与 \(l_2\) 之间过渡，对离群点更稳：</p>
+\[ \mathcal{L}_{\text{DSM}}=\mathbb{E}_{t,\mathbf{x}_0,\mathbf{x}_t}\left[d\left(\mathbf{x}_0,s_\phi(\mathbf{x}_t,t;o)\right)\right],\quad d(\mathbf{x},\mathbf{y})=\sqrt{\lVert\mathbf{x}-\mathbf{y}\rVert_2^2+c^2}-c \]
+<p>常数按 Song 的建议取 \(c=0.00054\sqrt{D}\)，\(D\) 为动作维度；积分用 Heun 二阶，离散沿用 EDM 网格。这条「反复估导数再积分」的链路就是慢的根源。</p>
+
+<h3>4.3 学生：CTM 自洽损失与 stopgrad 的位置</h3>
+<p>学生 \(g_\theta(\mathbf{x}_t,t,s;o)\) 多接一个终点时间 \(s\)，输出对 \(\mathbf{x}_s\) 的估计。自洽性指：同一条 ODE 上任意两点先各降到同一时刻 \(s\)，再各推到 0，两个终点之差即损失：</p>
+\[ \mathbf{x}_s^{(t)}=g_\theta(\mathbf{x}_t,t,s;o),\qquad \mathbf{x}_s^{(u)}=g_\theta(\mathbf{x}_u,u,s;o) \]
+\[ \mathcal{L}_{\text{CTM}}=d\left(g_\theta(\mathbf{x}_s^{(t)},s,0;o),\;g_\theta(\mathbf{x}_s^{(u)},s,0;o)\right) \]
+<p>四个前向里只有一个带梯度：\(\mathbf{x}_u\) 由教师从 \(\mathbf{x}_t\) 走 \(t-u\) 步得到，\(u\rightarrow s\) 与两次 \(s\rightarrow 0\) 都 stopgrad，只有 \(t\rightarrow s\) 被优化；全放梯度会训练不稳。</p>
+<img class="figure" src="figures/fig-training.png" alt="CTM 训练目标示意：黑线为概率流轨迹，标注 0、s、u、t 四个时刻，绿蓝橙三色箭头分别对应教师步、学生步与 stopgrad 步">
+<p class="caption">Figure 2：黑线为概率流轨迹，刻度为 \(0\)、\(s\)、\(u\)、\(t\)。绿箭头是教师在 stopgrad 下把 \(\mathbf{x}_t\) 推到 \(\mathbf{x}_u\)，蓝线是学生唯一可学的 \(t\rightarrow s\)，橙箭头是 stopgrad 的 \(u\rightarrow s\) 与两次 \(s\rightarrow 0\)，红括号为终点差。</p>
+<p>本文改动只有一处但很值钱：把 \(t,u\) 限定为<strong>相邻</strong>步（\(t-u=1\)），\(s\) 仍可在 \(0\leq s&lt;u\) 任意取。既保留 CTM 相对 Consistency Distillation 的「任意终点」监督，又把教师推演压到一步。最终目标只是两项相加：</p>
+\[ \mathcal{L}_{\text{CP}}=\alpha\mathcal{L}_{\text{CTM}}+\beta\mathcal{L}_{\text{DSM}} \]
+<p>消融的账：纯 CD 目标 .88、标准 CTM .91、相邻版 .92（Square，200 次在线评测）。标准 CTM 精度只高不到 .01，训练却慢 40% 以上（\(t-u\leq10\) 约束下，A5000 上测），相邻版是性价比选择。</p>
+
+<h3>4.4 训练与推理的差异：三个必须同时成立的细节</h3>
+<p><strong>① 初始采样方差。</strong>推理初始点从标准写法 \(\mathcal{N}(0,T^2\mathbf{I})\) 改成 \(\mathcal{N}(0,\mathbf{I})\)（归一化后即 \(\mathcal{N}(0,1/T^2)\)）。理由是模仿学习里把样本推离数据中心有害，与图像生成里无分类器引导正好相反。Square 实测：高方差 .90/.91，低方差 .92/.96（单步/三步）。</p>
+<p><strong>② dropout 是一致性项的供能装置，不只是正则。</strong>学生被 warm start 后，\(s\rightarrow0\) 近似确定映射，落在 \(\mathbf{x}_s\) 附近的点都被拉回同一个 \(\mathbf{x}_0\)，CTM 损失天然接近 0：实测关掉 dropout 时 \(d(\mathbf{x}_s^{(t)},\mathbf{x}_s^{(u)})\) 比两个终点的差大两个数量级以上，损失测的是一个已被抹平的量。打开 dropout（全局 0.2）让 \(s\rightarrow0\) 不再确定，梯度才回到「直接对齐 \(\mathbf{x}_s^{(t)}\) 与 \(\mathbf{x}_s^{(u)}\)」。只去掉两次 \(s\rightarrow0\) 的 dropout，Square 从 .92 掉到 .86。</p>
+<p><strong>③ 结构改动最小化。</strong>学生与教师同架构（1D ConvUNet + FiLM），只为 \(s\) 扩了 FiLM 且新层零初始化，warm start 的参数立刻生效；视觉编码器不重训、不加层。</p>
+<p><strong>推理侧两种模式，同一套权重。</strong>单步：\(\mathbf{z}\sim\mathcal{N}(0,\mathbf{I})\)，\(\mathbf{x}=g_\theta(\mathbf{z},T,0;o)\)。三步链式：先 \(T\rightarrow0\)，加噪到 \(t_1\)，再去噪到 0，对 \(t_2\) 重复。链式时刻取<strong>离散</strong>网格三等分点 \(t_{2N/3},t_{N/3}\)，而非连续时间的 \(2T/3,T/3\)——EDM 的离散化把绝大多数步堆在时间轴前段，按离散细分才真正落在信息最密的中前段。Tool Hang 上离散 .77 对连续 .72。</p>
+
+<h3>4.5 失效条件</h3>
+<p>三条边界要一起看：<strong>(a)</strong> 多模态性。教师的 EDM 已是确定性 ODE，论文承认教师在 Push-T 上偏向一侧，学生继承这个偏；<strong>(b)</strong> 难度与长度。越难越吃亏：Tool Hang 单步 .70、三步 .77，DDPM 均 .79；Kitchen 前两阶段 .99/.96 持平，后两阶段 \(p_3\) .95、\(p_4\) .93 对 1.00/.98；<strong>(c)</strong> 训练稳定性与时长。自指损失使训练更不稳，且每 epoch 更久、需要更多 epoch（每步都要跑教师）；移动平台任务在外部时限内未训到收敛。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>仿真 6 任务：Robomimic 四个单臂任务（Lift/Can/Square/Tool Hang，各 200 条 proficient-human 示范，图像观测）、Push-T（200 条示范，<strong>状态观测</strong>）、Franka Kitchen（566 条示范，状态观测）。成功率取最优 checkpoint、在线 200 次评测；Push-T 报覆盖率。基线 DDPM 100 步与 DDiM 15 步按 ParaDiGMS 的 3.7×/1.6× 折算成 27 与 9 NFE，并<strong>乐观假设并行化不损精度</strong>。</p>
+<div class="wide">
+<table>
+<tr><th>策略（NFE）</th><th>Lift</th><th>Can</th><th>Square</th><th>Tool Hang</th><th>Push-T</th></tr>
+<tr><td>DDPM（27）</td><td>1.00</td><td>.97</td><td>.93</td><td>.79</td><td>.87</td></tr>
+<tr><td>DDiM（9）</td><td>1.00</td><td>.82</td><td>.85</td><td>.14</td><td>.78</td></tr>
+<tr><td>CP 单步（1）</td><td>1.00</td><td><b>.98</b></td><td>.92</td><td>.70</td><td>.82</td></tr>
+<tr><td>CP 三步（3）</td><td>1.00</td><td>.95</td><td><b>.96</b></td><td>.77</td><td>.84</td></tr>
+</table>
+</div>
+<p class="caption">表：仿真平均成功率（%），Push-T 列为目标区域覆盖率；每格 200 次在线评测均值，标准差 .01–.03 略去。</p>
+<p><strong>最该读的是 DDiM 那一行。</strong>Tool Hang 掉到 .14，说明「换个能变步的采样器」在难任务上直接失效；CP 同格是 .70 与 .77。真正的论据不是「比 DDPM 快多少」，而是「硬减步会崩、蒸馏不会崩到这个程度」。</p>
+<p><strong>速度。</strong>仿真（Square，P5000）：DDPM 100 NFE 110 ms、DDiM 15 NFE 11 ms、CP 单步 1 ms、三步 2 ms。真机（3070 Ti）：整链路 192 ms→21 ms，其中网络前向 179 ms→13.5 ms（13.3×），图像编码恒为 6 ms。15× 的步数削减只兑现 9× 端到端，差额全在这 6 ms。</p>
+<div class="wide">
+<table>
+<tr><th>真机任务</th><th>DDiM 成功率</th><th>CP 成功率</th><th>DDiM 延迟</th><th>CP 延迟</th></tr>
+<tr><td>Trash Clean Up（10 次）</td><td>.80</td><td>.80</td><td>192 ms</td><td>21 ms</td></tr>
+<tr><td>Plug Insertion（20 次）</td><td>.60</td><td><b>.70</b></td><td>198 ms</td><td>22 ms</td></tr>
+<tr><td>Microwave（10 次）</td><td>.50</td><td>.40</td><td>—</td><td>—</td></tr>
+</table>
+</div>
+<p class="caption">表：真机平均成功率与单次推理延迟；前两任务各 10 与 20 次试验，标准差 .10–.16。</p>
+<p><strong>消融三个数。</strong>一致性目标：CD .88 / CTM .91 / 相邻版 .92（Square）。初始方差：高 .90/.91、低 .92/.96。教师质量：教师 .92→学生 .92、.88→.92、.84→.88，学生不跟着教师掉，因为 DSM 项不依赖教师。</p>
+<p><strong>这段数字不能怎么读。</strong>① 绝对值是「最优 checkpoint + 200 次在线评测」，与 Diffusion Policy 原文口径不同，跨论文不可比；② DDiM/DDPM 的 NFE 是折算值不是实测；③ 真机每格 10–20 次、标准差 .10–.16，.60 与 .70 的差落在噪声内，不能当「精细插入更好」的证据；④ 全部对比锁在同一架构与输入格式内，只验证蒸馏。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>能迁移什么</h4>
+<p>① 训练协议可整体搬到任何 flow / diffusion 动作头：先训教师，再上 \(\mathcal{L}_{\text{CTM}}\)，相邻 \(t,u\) + 任意 \(s\)，stopgrad 只留一段。② 「dropout 是供能装置」这条诊断极具操作性：蒸馏后一致性损失常年在零附近，先查 \(s\rightarrow0\) 是否太确定，而不是调 \(\alpha\)。③ 低方差初始采样对一步策略几乎必做。④ 链式时刻按离散网格切分是零成本提升。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「一步够用」在长程与精细接触上不成立：Tool Hang −.09、Kitchen \(p_4\) −.05、微波 .40 对 .50。② 「多模态可保留」不成立，且丢失起点在教师而非学生。③ 「无教师也行」不成立：一致性训练版 Lift/Square 是 .91/.55。④ 全篇没有语言条件、没有预训练视觉主干，84×84 双相机 + ConvUNet 离 VLA 很远。</p>
+</div>
+</div>
+<p><strong>迁到 flow-based VLA。</strong>机制同构：rectified flow 与 EDM 都定义确定性 ODE，CTM 的自洽性只依赖「ODE 解唯一」，把 \(s_\phi\) 换成 flow 速度场、把 \(\mathbf{x}_u\) 的推演换成一步 Euler，式子不变。差别有两处。其一，flow 轨迹被显式拉直，相邻步位移大、曲率低，相邻 \(t,u\) 的约束更接近线性插值，一致性项更易被 DSM 项淹没（本文已见，靠 dropout 救），在 flow 上可能要更大的 \(t-u\) 或显式直线化正则。其二，VLA 动作头接在 VLM 之后，教师每步都要过视觉主干，蒸馏成本随主干放大——本文教师只是 ConvUNet，这部分被严重低估。</p>
+<p><strong>延迟与闭环风险。</strong>一步采样删掉了「想不清就多算几步」的退路：3 步链式是唯一补救，但它要求链式时刻预先固定，任务一换就得重调（论文靠「离散三等分」这个与任务无关的预设绕开）。更要紧的是误差不可观测：单步策略没有中间去噪步，无法像多步策略那样把相邻步的一致性残差当置信度信号。对「差 2 mm 就失败」的精细插入，真机证据 .70 落在噪声内，不能当安全余量。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先把教师训到能用再谈蒸馏。</b>教师用 EDM + Heun，验收线「教师自身 10 步采样不低于原 diffusion 基线 −2 pp」；教师不收敛，蒸馏只会继承一个偏差的 ODE。</li>
+<li><b>目标先做最小版。</b>\(t-u=1\)、\(s\) 在 \([0,u)\) 均匀采样、只有 \(t\rightarrow s\) 留梯度、加 DSM 项；\(\alpha,\beta\) 论文未给，从 1:1 起，以「单步不低于三步 −3 pp」为通过条件。</li>
+<li><b>把 dropout 当超参而不是正则。</b>全局 0.2 起，监控 \(\mathcal{L}_{\text{CTM}}\) 是否长期贴近 0；若贴近，先只保留两次 \(s\rightarrow0\) 的 dropout（对照：去掉这处 Square .92→.86）。</li>
+<li><b>初始采样方差单独 A/B。</b>\(\mathcal{N}(0,\mathbf{I})\) 与 \(\mathcal{N}(0,T^2\mathbf{I})\)，单步三步各测一遍；验收：低方差单步不劣，三步应有可见提升（本文 .91→.96）。</li>
+<li><b>链式时刻钉在离散网格。</b>用 \(t_{2N/3},t_{N/3}\)，打印网格确认落点在前中段；离散化一改，链式点必须重算。</li>
+<li><b>量端到端，不量 NFE。</b>先测视觉编码器占比；若已超总延迟 30%（本文真机 6/21），蒸馏天花板只剩 70%，此时应优先压编码器而不是追 1 步。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Aaditya Prasad, Kevin Lin, Jimmy Wu, Linqi Zhou, Jeannette Bohg, "Consistency Policy: Accelerated Visuomotor Policies via Consistency Distillation", CoRL 2024, arXiv:2405.07503。数字取自 Simulation Benchmark Results 表（NFE 与五任务成功率）、Franka Kitchen 表、Simulation Inference Speeds 表、Real World 表，以及一致性目标 / 初始方差 / 链式时刻 / 教师质量 / dropout / 一致性训练六张消融表与附录的耗时分解；方法公式取自第 3 节式 (1)–(6)，实现细节取自第 3.4 与第 5 节。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../shortcut-models/index.html">Shortcut Models · 一步扩散的另一条路</a> · <a href="../maniflow/index.html">ManiFlow · 一致性 flow 训练</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

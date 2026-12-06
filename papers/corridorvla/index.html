@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CorridorVLA｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-20</div>
+<div class="eyebrow">Paper Deep Read · 约束生成：把空间先验从特征层搬到损失层</div>
+<h1>CorridorVLA: Explicit Spatial Constraints for Generative Action Heads via Sparse Anchors</h1>
+<p>Dachong Li、Zhuangzhuang Chen、Jin Zhang、Jianqiang Li（深圳大学 / 香港科技大学）· arXiv 预印本（IEEE conference 模板）｜<a href="https://arxiv.org/abs/2604.21241">arXiv</a> · <a href="https://github.com/lidc54/corridorVLA">代码</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">没换动作头，只在训练目标里挂一条单边铰链：3 个末端位移锚点定义容差包络，超出才罚。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>不改动作头，只在 flow matching 的训练目标旁挂一条单边铰链：backbone 顺带预测 3 个末端 \(\Delta\)-位置锚点，预测轨迹相对锚点折线的偏差不得超过 GT 自己的偏差。LIBERO 4-in-1 上 SmolVLA 从 86.5 到 90.95，LIBERO-Plus 上 45.37 到 57.74，GR00T 从 75.23 到 83.21。推理零额外采样步，代价是容差由 GT 自校准、松紧不可控。</p>
+<dl>
+<dt>最小可复用件</dt><dd>两项走廊损失配 \(w(s)=1-s\) 的噪声加权；一个把 3 个 anchor token 隐状态映射到 \(\mathbb{R}^{3\times 3}\) 的 MLP，动作尾部拼 3 维位移。</dd>
+<dt>主要风险</dt><dd>\(\delta(\mathbf{A})\) 由 GT 相对 GT 锚点折线的偏差决定：锚点稀或轨迹绕，走廊松到不起作用；末端近乎直线时 \(\delta\to0\)，几乎全部预测被罚。\(\lambda_{\Delta p}\)、\(\lambda_{\mathrm{corr}}\)、chunk 长度 \(T\) 均未给。</dd>
+<dt>复现门槛</dt><dd>SmolVLA（LeRobot，0.45B）与 GR00T（StarVLA），LIBERO 需重渲染 512×512，LIBERO-Plus 只能 256×256。真门槛是三个未给超参。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>「约束生成」而非「换表征」——输入仍是 RGB 加语言，动作头仍是 flow matching，只是损失里多了一项对轨迹几何形状的软约束。</p>
+<p><strong>做了什么：</strong>token 序列末尾加 \(K=3\) 个可学习锚点槽，让 backbone 一次前向顺带吐出 3 个末端 \(\Delta\)-位置；这 3 点连成折线给预测轨迹划一条容差走廊，超出部分罚、进入内部后转为一致性拉近。</p>
+<p><strong>换来什么：</strong>LIBERO 4-in-1 +4.45，LIBERO-Plus 上 SmolVLA +12.37、GR00T +7.98，Long suite 单套 +13.2。</p>
+<p><strong>代价：</strong>走廊宽度由 GT 自校准、紧松不可控；只覆盖末端位置，不含姿态、夹爪与力；无真机实验；平衡系数未给。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>生成路径</strong>：约束作用在速度场回归目标旁，改的是轨迹分布形状，不是采样器或步数。部分命中<strong>条件与先验</strong>：锚点是从同一 backbone 预测出的额外条件量，不是新模态输入。</p>
+<div class="flowline"><span class="on">生成路径</span><span>去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span>动作接口</span><span>评测</span></div>
+<p>其余四格不动：去噪步数与 base 相同（加速比 1），执行时域不变，动作接口只扩维度，评测沿用 LIBERO。</p>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>锚点 \(\tilde{\Delta\mathbf{p}}\)</td><td>3 维 × \(K=3\)</td><td>1 次前向（+3 token）</td><td>否</td><td>因果</td></tr>
+<tr><td>走廊宽度 \(\delta\)</td><td>笛卡尔距离</td><td>与 FM 同步</td><td>否</td><td>仅训练期</td></tr>
+<tr><td>一致性项</td><td>累积位移 L2</td><td>同上</td><td>否</td><td>仅训练期</td></tr>
+</table>
+</div>
+<p class="caption">表 1：三个新增量的形态与生命周期，只有锚点会出现在推理路径上。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>已有的空间中间表示基本在视觉/潜空间一侧：预测未来观测（ReconVLA）、预测变化区域（CoTVLA、DreamVLA）、把几何塞进视觉 token（SpatialVLA）——空间信息都以特征形式进入 backbone，再经特征交互影响动作头。</p>
+<p>作者要挑两个副作用。其一，视觉中间量把「该怎么动」和「长什么样」纠缠在一起，纹理、光照、背景都进梯度；其二，它作用在特征层，动作头从未收到「这条轨迹空间上不合理」的直接信号。另一侧是推理期约束：CHOMP、TrajOpt 在显式约束下优化轨迹，ReKep 用语言导出的关键点代价做分层优化——都强，但每次动作都要解优化问题，延迟与控制频率冲突。</p>
+<p>可证伪的假设：<strong>少量末端 \(\Delta\)-位置锚点足以概括一条准静态操作轨迹的空间骨架，把「偏离骨架多少」写成损失能在不增加推理成本的前提下改善生成质量</strong>。成立条件是轨迹能被少数点概括、位置是主要变量；论文承认动态行为、双臂、移动底盘不适用。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/framework.png" alt="CorridorVLA 框架：VLM 输出锚点增量与扩展动作块">
+<p class="caption">Figure 2：视觉编码器与文本分词器进 VLM，序列尾部追加可学习锚点槽，其隐状态经 MLP 输出 \(\Delta q\)；动作专家在噪声与锚点条件下生成扩展动作块。下半三帧示意锚点落在末端依次经过的位置上。</p>
+
+<h3>4.1 输入、锚点槽与监督</h3>
+<p>输入仍是 \(o_t\) 与 \(l_t\)，没有点云也没有深度。改动只有一处：在 token 序列末尾追加 \(K\) 个可学习槽 \(\mathbf{e}\in\mathbb{R}^{K\times d}\)，与图文 token 一起过 backbone，取其上下文化隐状态经一个小 MLP 映射到 \(K\) 个末端位移。</p>
+\[ (\mathbf{H}_t,\ \tilde{\Delta\mathbf{p}}_t)=f_\theta(\mathbf{o}_t,\ \mathbf{l}_t,\ \mathbf{e}),\qquad \tilde{\Delta\mathbf{p}}_t\in\mathbb{R}^{K\times 3} \]
+<p>取舍是<strong>一次前向出全部锚点</strong>而非自回归解码：延迟不随锚点数增长，代价只有 3 个 token 的注意力计算。</p>
+<p>监督目标不是均匀采样得来的：先用 RDP 简化稠密末端轨迹，再用动态规划做 minimax 下选，从候选里挑出恰好 \(K\) 个点使最坏逼近误差最小；换成等间隔采样后 LIBERO 平均从 90.95 掉到 89.10。监督用鲁棒范数：</p>
+\[ \mathcal{L}_{\Delta p}=\frac{1}{K}\sum_{k=1}^{K}\rho\left(\left\|\tilde{\Delta\mathbf{p}}-\Delta\mathbf{p}\right\|_2\right) \]
+<p>\(\rho\) 取 \(\ell_1\) 或 Huber，原文写「e.g.」未指定实际用哪个。锚点用绝对位置还是增量也做了对照：绝对位置绑定全局坐标系与 episode 初始位姿，更难学，平均 86.5；增量 87.5——与 base 的 86.5 并排看，绝对位置一点没赚。</p>
+
+<h3>4.2 extra-A：先把动作和位移拼到同一个量上</h3>
+<p>光有锚点不够：走廊比较的是「动作块隐含的空间演化」，而动作向量本身是关节或末端增量，与锚点不同空间。于是每个控制步的动作扩成</p>
+\[ \mathbf{ap}_t\triangleq[\mathbf{a}_t,\ \Delta\mathbf{p}_t],\qquad \mathbf{A}=[\mathbf{ap}_{t+1},\dots,\mathbf{ap}_{t+T}]^{\top}\in\mathbb{R}^{T\times D'} \]
+<p>位置字段 \(g(\mathbf{A})\in\mathbb{R}^{T\times 3}\) 就是逐帧末端位移。这一步单独带来 +1.65（86.5→88.15），比锚点预测本身的 +1.0 还大。</p>
+<p><strong>它是走廊的前置条件，不是可选优化。</strong>\(\delta\) 只在 \(g(\mathbf{A})\) 上定义，没有 extra-A 就没有可比的物理量。所以「表征」改动与「约束」改动是耦合的，拆开只做后者不成立——消融里看不出来，因为 merge 一行已含 extra-A。</p>
+
+<h3>4.3 走廊：一个自校准的标量铰链</h3>
+<p>容差的定义是整个方法里最值得抄也最值得警惕的一步。设 GT 锚点连成折线 \(\operatorname{Polyline}(\Delta\mathbf{p}_k)\)，先量 GT 稠密轨迹自己偏离这条折线多远：</p>
+\[ \delta(\mathbf{A})=\max_{\tau\in\{1,\dots,T\}}\operatorname{dist}\left(g(\mathbf{A})_{\tau},\ \operatorname{Polyline}(\Delta\mathbf{p}_k)\right) \]
+<p>再对预测块 \(\tilde{\mathbf{A}}\) 算同一个量，只罚超出部分：</p>
+\[ \mathcal{L}_{\mathrm{buf}}=\frac{1}{K}\sum_{k=1}^{K}\left[\delta(\tilde{\mathbf{A}})-\delta(\mathbf{A})\right]_{+},\qquad [\cdot]_+=\max(\cdot,0) \]
+<img class="figure" src="figures/buf.png" alt="容差走廊的几何示意：锚点折线与走廊包络">
+<p class="caption">Figure 3：左为末端三个位移分量随时间的轨迹，叉号标出锚点，绿色带为走廊包络；右为一维示意，预测落在灰色区受缓冲纠正，进入绿色区后转为一致性拉近。</p>
+<p>走廊宽度不是固定半径，而是「GT 自己偏了多少」，逐样本自适应：用 3 个锚点给参考轨迹套一个包络，预测在包络内自由，出了才拉回。这比手调 L2 球半径省事，也不必假设动作尺度统一。</p>
+<p><strong>三处必须点明。</strong>其一，被加项 \(\left[\delta(\tilde{\mathbf{A}})-\delta(\mathbf{A})\right]_+\) 与 \(k\) 无关，\(\frac{1}{K}\sum_{k=1}^{K}\) 等于原式本身，\(K\) 在这里空转，实际等价于单项铰链，应视为写作遗留。其二，正文称 \(\delta\) 是「scaled」最大距离，公式里没有任何缩放系数，缩放如何实现未给。其三，\(\delta\) 是标量且取 \(\max\)，约束只管「最坏那一点偏多远」，不管偏在轨迹哪一段——它既不是对动作的 L2 球，也不是 box 约束，而是对「轨迹—锚点折线」这一几何关系的单边惩罚。</p>
+
+<h3>4.4 走廊内一致性、噪声加权与推理</h3>
+<p>铰链的固有问题是进入走廊后梯度归零，轨迹仍可能漂。补一个累积进度项：\(\mathcal{C}\) 为沿时间的累积和，把位移还原成绝对轨迹点，</p>
+\[ \mathcal{L}_{\mathrm{cons}}=\sum_{j=1}^{K}w_{\tau_j}\left\|\mathcal{C}(g(\tilde{\mathbf{A}}))_{\tau_j}-\mathcal{C}(\Delta\mathbf{p})_{\tau_j}\right\|_2^2,\qquad w_{\tau}=\frac{2\tau}{T(T+1)} \]
+<p>只在 \(K\) 个锚点位置上比对，权重随位置递增，因为误差沿时间累积。单独加 \(\mathcal{L}_{\mathrm{cons}}\) 是 90.40，单独加 \(\mathcal{L}_{\mathrm{buf}}\) 是 89.50，合用 90.95：<strong>一致性项的贡献（+1.4）大于铰链本身（+0.5）</strong>，与「约束主要靠惩罚」的直觉相反。两项都乘噪声权重 \(w(s)=1-s\)：\(s\to 1\) 时 \(\mathbf{z}_s\) 几乎全是噪声，对单步估计 \(\tilde{\mathbf{x}}=\mathbf{z}_s-s\,\mathbf{v}_\theta\) 施加几何约束等于在噪声上做几何。总目标：</p>
+\[ \mathcal{L}=\mathcal{L}_{\mathrm{FM}}+\lambda_{\Delta p}\mathcal{L}_{\Delta p}+\lambda_{\mathrm{corr}}\left(\mathcal{L}_{\mathrm{buf}}+\mathcal{L}_{\mathrm{cons}}\right) \]
+<p>\(\lambda_{\Delta p}\)、\(\lambda_{\mathrm{corr}}\)、\(T\)、采样步数均未给出。<strong>走廊只在训练期存在</strong>：推理完全沿用 base 的采样，不需要 GT 锚点、不做 test-time 优化、不投影、不拒绝采样、不额外迭代。这句话是全文最重要的边界，它把本文与 classifier guidance（推理期改分数梯度）、projection（推理期投回可行集）、拒绝采样（推理期多采再筛）分开——三类都在部署时付代价，本文一次付清在训练里。</p>
+<p>所以它塑造的是先验，不是运行时护栏：部署后若基座策略漂到走廊外，系统没有任何在线检测。与「把 3D 当输入」的区别也在这里——SpatialVLA、DP3 改的是观测通道，这里观测完全不变，改的是损失里的一个标量。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>两个 backbone：SmolVLA（0.45B，LeRobot v0.32）与 GR00T（StarVLA 实现），其余超参照官方默认。LIBERO 4-in-1 指一个策略跨四个 suite 联合训练与评测；SmolVLA 视觉编码器工作在 512，观测重渲染到 512×512 后复现到 86.5（官方报告 87.4）。LIBERO-Plus 只有 256×256，属非偏好分辨率；无真机实验。</p>
+<div class="wide">
+<table>
+<tr><th>设置</th><th>Base</th><th>+ Corr</th><th>增益</th></tr>
+<tr><td>LIBERO 4-in-1（SmolVLA，512）</td><td>86.50</td><td>90.95</td><td>+4.45</td></tr>
+<tr><td>LIBERO-Plus 4-in-1（SmolVLA，256）</td><td>45.37</td><td>57.74</td><td>+12.37</td></tr>
+<tr><td>LIBERO-Plus 4-in-1（GR00T，256）</td><td>75.23</td><td><b>83.21</b></td><td>+7.98</td></tr>
+</table>
+</div>
+<p class="caption">表 2：三个主设置的平均成功率（%），每组 Base 与 +Corr 均为同一 backbone、同一训练协议下的对照。</p>
+<p>增益可以拆开：86.5→88.15 来自 extra-A，88.15→89.00 来自锚点预测，89.00→90.95 来自走廊。表征侧贡献 +2.50，约束侧 +1.95，后者占 44%。按 suite 看，Long 从 72.0 到 85.2（+13.2）是最大头，Object 从 98.0 掉到 95.8（−2.2）是唯一回退。锚点改成等间隔采样则掉回 89.10，说明几何感知取点本身值 1.85。</p>
+<p><strong>这段数字不能怎么读。</strong>一是没有 seed 与方差，LIBERO 单次评测波动通常在 1 pp 量级，+1.95 的走廊贡献处在噪声边缘；二是 LIBERO 与 LIBERO-Plus 分辨率、扰动强度都不同，两组增益不能相加；三是 LIBERO-Plus 上 SmolVLA 的 base 只有 45.37，低基线会放大相对增益，GR00T 的 +7.98 才是更干净的参照。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 自校准容差：用 GT 自身偏差当阈值，省掉手调半径，能搬到任何「参考轨迹 + 生成轨迹」的配对场景。② extra-A：把动作监督扩成 \([\mathbf{a},\Delta\mathbf{p}]\)，让动作头与辅助任务共享物理量，最便宜的对齐手段。③ 噪声加权 \(1-s\)：几何类辅助损失都该按信噪比衰减。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 准静态且末端位置主导。桌面里倒水、插拔、拧瓶盖的关键变量是姿态与接触力，末端轨迹接近直线或原地微动；RDP 对直线段几乎不取点，\(K=3\) 挤到两端，\(\delta(\mathbf{A})\to 0\)，走廊收紧到几乎全部预测越界。② 锚点误差直接进约束：锚点由 backbone 预测，误差经 \(\delta\) 传进梯度，而论文没报告锚点精度，无法判断走廊是几何约束还是在拟合一个不准的目标。③ 单 seed、无真机、无与视觉中间表示的正面对比。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>推理只多 3 个 token 的前向，作者称 negligible 但未给毫秒数；采样步数与 base 相同，加速比 1，不解决本专题其他工作关心的延迟。真风险在「约束只在训练期」：部署后无在线检测，失败时无法区分是策略漂移还是走廊没学到。</p>
+<p><strong>最小改造。</strong>加一个 3 槽 anchor head（MLP，输出 \(\mathbb{R}^{3\times 3}\)）加两项损失，动作尾部拼 3 维位移；\(\lambda_{\mathrm{corr}}\) 从 0.1 起扫，\(\lambda_{\Delta p}\) 固定 1.0。只想要一半就先做 extra-A：单独 +1.65，不需锚点、不需走廊、不改推理。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先对齐 base 口径。</b>LIBERO 重渲染到 512×512 后重跑 SmolVLA，以「复现值与 86.5 相差 \(\le1\) pp」为通过条件，对不上就别往下比。</li>
+<li><b>先量锚点质量。</b>统计 \(\delta(\mathbf{A})\) 的中位数与 95 分位。中位数小于 2 mm 说明走廊几乎不起作用，先放宽 \(K\)；95 分位极大说明有大量非位置主导的轨迹，应从约束里剔除。</li>
+<li><b>扫 \(\lambda_{\mathrm{corr}}\)。</b>取 0.05 / 0.1 / 0.5 三档，\(\lambda_{\Delta p}\) 固定 1.0；验收为 Long 涨幅 \(\ge5\) pp 且 Object 掉幅 \(\le1\) pp。</li>
+<li><b>打印走廊命中率。</b>统计 \(\delta(\tilde{\mathbf{A}})>\delta(\mathbf{A})\) 的 batch 比例。长期低于 10% 说明约束已饱和，高于 90% 说明走廊过紧、梯度被铰链主导。</li>
+<li><b>补姿态锚点对照。</b>把 \(\Delta\mathbf{p}\) 换成 \([\Delta\mathbf{p},\Delta\mathbf{R}]\) 或加夹爪宽度，在插拔、拧转任务上 A/B；若位置锚点增益消失，瓶颈就在姿态而非约束形式。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Dachong Li, Zhuangzhuang Chen, Jin Zhang, Jianqiang Li, "CorridorVLA: Explicit Spatial Constraints for Generative Action Heads via Sparse Anchors", arXiv:2604.21241（预印本）。数字取自 Table I（pos 与 \(\Delta\)-pos 对照）、Table II（extra-A 与 merge）、Table III（LIBERO 主结果）、Table IV（LIBERO-Plus 主结果）、Table V（走廊消融）、Table VI（预测目标与交互方式消融）；方法公式取自第 III 节式 (1)–(9)，推理边界取自 §III-D 末段，协议细节取自 §IV-A。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">返回专题四 · 动作头生成路径</a> · <a href="../spatialvla/index.html">SpatialVLA · 3D 当输入</a> · <a href="../3dthinkvla/index.html">3DThinkVLA · 先想几何再出动作</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

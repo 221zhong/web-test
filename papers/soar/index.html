@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SOAR｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-10</div>
+<div class="eyebrow">Paper Deep Read · 时序结构先验：先在 DCT 域猜结构，再回动作域校准</div>
+<h1>SOAR: temporal Structure-guided One-step Action generation for Robotic manipulation</h1>
+<p>Di Xin、Mingfei Han、Genming Cui、Yuanxiang Chen、Xiaolong Wu、Siyu Ning、Xiaojun Chang、Zhihui Li（中国科学技术大学未来媒体计算实验室、LeapWing AI）· arXiv 预印本（2026-11）｜<a href="https://arxiv.org/abs/2611.30363">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没把整个生成搬进频域：DCT 只用来预测动作块的结构并做一次谱校准，真正的动作仍由 U-Net 在动作空间一步吐出，速度场则从校准后的动作反推、只用于训练。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>SOAR 不放弃 MeanFlow，而是不单独预测速度场：U-Net 直接吐干净动作块，速度由校准动作反推、只作训练约束。结构先验落在动作域——观测先预测 DCT 系数，按低/中/高三带注入条件，再用谱残差做一次校准。53 个 Adroit+Meta-World 任务在 NFE=1 下得 83.9%、8.7 ms（MP1 为 75.9%/8.1 ms）。但换到 \( \pi_{0.5} \)，LIBERO 97.2% 只比复现的 10 步 96.5% 高 0.7 pp。</p>
+<dl>
+<dt>最小可复用件</dt><dd>DCT 结构头 \( H_{\psi} \) + 三频带条件注入 + 谱残差校准 \( \widehat{\mathbf{A}}=\mathbf{A}_{\mathrm{base}}+\tanh(\rho)\,\mathrm{IDCT}[\mathbf{C}^{s}-\mathrm{DCT}(\mathbf{A}_{\mathrm{base}})] \)。门控 \( g \) 与 \( \rho \) 初始化为 0，可挂到任何「直接输出干净动作」的头上。</dd>
+<dt>主要风险</dt><dd>对多步 VLA 增益很薄（LIBERO +0.7 pp）；实测 \( \alpha=\tanh(\rho) \) 仅 0.08–0.12，结构路径只是轻微混合；小 MLP 要预测 50 步完整谱；\( K=T \) 与块长绑定，换块长须重训。</dd>
+<dt>复现门槛</dt><dd>3D 端单卡 4090、每任务 10 条示范即可训；VLA 端需 pi05_base 与 100K 步全量训练，且未给结构头输入维度（外层权重各基准共用 0.05/0.01/0.5/0.05）。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>一句话：</strong>SOAR 把一步生成的赌注从「速度场多准」挪到「动作块的时序结构先不先定」，用观测预测的 DCT 谱当先验去<em>约束</em>一步输出。</p>
+<p><strong>做了什么：</strong>观测编码为条件 \( \mathbf{c} \)，结构头预测动作块完整 DCT 系数 \( \mathbf{C}^{s} \)，按低/中/高三带投影后加成到条件；U-Net 以 \( \mathrm{NFE}=1 \) 直接吐干净动作 \( \mathbf{A}_{\mathrm{base}} \)，再用谱差校准得 \( \widehat{\mathbf{A}} \)。速度场由 \( \widehat{\mathbf{A}} \) 反推，只用于 MeanFlow 训练。</p>
+<p><strong>换来什么：</strong>3D 基准 53 任务 83.9%、8.7 ms，比最快的 MP1 高 8.0 pp，比 DP3 少 8 倍延迟；真机长程整理 82.5%，动作生成从 27.79 ms 降到 2.33 ms。</p>
+<p><strong>代价：</strong>对多步 \( \pi_{0.5} \)，优势收窄到 0.7 pp（LIBERO）与 1.7 pp（RoboTwin）；结构先验几乎不参与随机性，只做轻度收缩。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中两格：<strong>生成路径</strong>（干净动作直出，速度由动作反推）与<strong>去噪步数</strong>（\( \mathrm{NFE}=1 \)）。<strong>条件与先验</strong>部分命中：结构只是条件上的加法项与一次校准，没替换主干；<strong>动作接口</strong>部分命中：输出可直接执行的动作块，下游沿用常规接口。</p>
+<div class="flowline"><span class="on">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>环节</th><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>结构预测</td><td>观测→完整 DCT 系数</td><td>动作块</td><td>1 次小 MLP</td><td>否</td><td>因果</td></tr>
+<tr><td>动作生成</td><td>噪声+条件+结构</td><td>动作块</td><td>\( \mathrm{NFE}=1 \)</td><td>否</td><td>因果</td></tr>
+<tr><td>谱校准</td><td>\( \mathbf{C}^{s}-\mathrm{DCT}(\mathbf{A}_{\mathrm{base}}) \)</td><td>动作块</td><td>一次 DCT/IDCT</td><td>否</td><td>无状态</td></tr>
+<tr><td>速度约束</td><td>反推 \( \mathbf{u}_{\theta} \)</td><td>动作块</td><td>仅训练期 JVP</td><td>否</td><td>不参与推理</td></tr>
+</table>
+</div>
+<p class="caption">表：SOAR 各环节的输入信号、作用单位、步数预算与在线性。</p>
+<p>上游假设：给定观测，动作块时序结构可一次确定性预测。押注结构而非随机性，既是 3D 短块上赢的原因，也是长块与多步基线上优势变薄的原因。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>多步采样靠反复「重看」动作块、逐步修正其时间组织；一步策略删掉这段修正，必须一次定下整条轨迹。论文判断：一步的损失主要不是噪声没去干净，而是时序结构未被约束，故显式预测结构当先验。</p>
+<p>它也反对速度参数化的一步流路线：那类方法先预测速度场再间接还原动作，与真正要执行的控制目标隔一层；SOAR 直接输出动作，把「可执行目标」与「可被结构校准的对象」合成同一张量。</p>
+<p><strong>本页判断：</strong>「结构可一次预测」在桌面单指令短块（\( T=4 \)）上大概率成立；但「结构是瓶颈」这一前提的最强反证，恰是 LIBERO 只赢多步 0.7 pp——强 VLM 主干下时序结构未必是主瓶颈。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig2-framework.png" alt="SOAR 框架总图：观测编码与结构预测、MeanFlow 训练、动作生成与谱校准四个区块">
+<p class="caption">Figure 2：左侧由观测编码出全局条件，上方结构头预测 DCT 三频带并注入条件；下方 U-Net 一次生成干净动作，再按谱残差校准；左下为由校准动作反推速度的 MeanFlow 训练分支。</p>
+
+<h3>4.1 输入、结构与三个空间</h3>
+<p>输入是最近 \( T_o=2 \) 帧观测 \( \mathbf{o}_{1:T_o}=\{\mathbf{P},\mathbf{q}\} \)（点云+状态；VLA 端为图像+指令+状态），示范动作块归一化为 \( \mathbf{x}=\mathrm{Norm}(\mathbf{A}^{\mathrm{gt}}_{1:T})\in\mathbb{R}^{B\times T\times D_a} \)，编码器 \( E_{\phi} \) 给出全局条件 \( \mathbf{c}=E_{\phi}(\mathbf{o}) \)。链路分三个空间：</p>
+<p><strong>频率空间</strong>只预测结构：\( \mathbf{C}^{\mathrm{gt}}=\mathrm{DCT}(\mathbf{x}) \) 仅作监督，\( \mathbf{C}^{s}=H_{\psi}(\mathbf{c}) \)。<strong>动作空间</strong>负责生成：U-Net 直接吐 \( \mathbf{A}_{\mathrm{base}} \)，再用谱差校准。<strong>速度空间</strong>只作训练约束：由校准动作反推 \( \mathbf{u}_{\theta} \) 喂 MeanFlow。所以它<strong>不是</strong>「在变换域生成再逆变换」，DCT 只是旁路先验，生成仍在动作空间一次完成。</p>
+
+<h3>4.2 结构表示：完整谱 + 三频带 + 自适应加权</h3>
+<p>DCT 用正交归一化的 DCT-II，沿时间维逐动作通道做，逆变换取转置。要点是<strong>保留完整谱</strong>，系数个数等于预测步长 \( K=T \)（Adroit/Meta-World 为 4，LIBERO 10，RoboTwin 50，真机 16），不做低通截断。结构头是 3 层线性、两个 512 维隐层、Mish 激活，把 \( \mathbf{c} \) 映到 \( K\times D_a \) 的系数。</p>
+<p>归一化频率 \( \nu_k=k/(K-1) \)，按 \( \nu_k\lt\frac{1}{2} \)、\( \frac{1}{2}\le\nu_k\lt\frac{3}{4} \)、\( \nu_k\ge\frac{3}{4} \) 切成低/中/高三带，各自独立投影回观测特征空间再加权相加：</p>
+\[ \widetilde{\mathbf{c}}=\mathbf{c}+g_L P_L(\mathbf{C}^{s}_{\mathcal{B}_L})+g_M P_M(\mathbf{C}^{s}_{\mathcal{B}_M})+g_H P_H(\mathbf{C}^{s}_{\mathcal{B}_H}) \]
+<p>三个门 \( g \) 初始化为 0，训练初期 \( \widetilde{\mathbf{c}}=\mathbf{c} \)，结构信息是逐步加进来的。<strong>监督</strong>不按系数等权，而按「相对自身能量的预测难度」加权：\( e_{b,k}=\frac{1}{D_a}\sum_d(C^{s}_{b,k,d}-C^{\mathrm{gt}}_{b,k,d})^2 \)，\( E_{b,k} \) 为目标能量，\( d_{b,k}=e_{b,k}/\max(E_{b,k},10^{-6}) \)，权重</p>
+\[ \omega_{b,k}=\frac{\exp(\gamma_s\,\mathrm{sg}[d_{b,k}])}{\sum_j\exp(\gamma_s\,\mathrm{sg}[d_{b,j}])},\qquad \gamma_s=2 \]
+<p>再取 \( \mathcal{L}_{\mathrm{struct}}=\frac{1}{B}\sum_b\sum_k\omega_{b,k}e_{b,k} \)。这样低频高能分量不独占梯度，难预测的中高频也能拿到监督。</p>
+
+<h3>4.3 一步生成与谱校准</h3>
+<p>训练时按线性概率路径构造 \( \mathbf{z}_t=(1-t)\mathbf{x}+t\epsilon \)，\( \epsilon\sim\mathcal{N}(\mathbf{0},\mathbf{I}) \)。FiLM 条件的一维 U-Net 直接预测干净动作：</p>
+\[ \mathbf{A}_{\mathrm{base}}=F_{\theta}(\mathbf{z}_t,t,r,\widetilde{\mathbf{c}}) \]
+<p>关键在它<strong>直接输出动作而非速度</strong>。随后用预测结构与它的谱差校准：</p>
+\[ \widehat{\mathbf{A}}=\mathbf{A}_{\mathrm{base}}+\tanh(\rho)\,\mathrm{IDCT}\left[\mathbf{C}^{s}-\mathrm{DCT}(\mathbf{A}_{\mathrm{base}})\right] \]
+<p>\( \rho \) 初始为 0，起始时 \( \widehat{\mathbf{A}}=\mathbf{A}_{\mathrm{base}} \)。<strong>关键代数事实：</strong>正交完整 DCT 线性可逆，上式严格等价于</p>
+\[ \widehat{\mathbf{A}}=(1-\alpha)\mathbf{A}_{\mathrm{base}}+\alpha\,\mathrm{IDCT}(\mathbf{C}^{s}),\qquad \alpha:=\tanh(\rho) \]
+<p>也就是说，谱校准本质是把生成样本朝「仅由观测决定的结构预测」做一次线性插值；只需一次 DCT/IDCT、不加网络。\( \alpha \) 很小时只是轻微收缩，改不动整条轨迹。</p>
+
+<h3>4.4 MeanFlow：结构先验经由动作进入速度场</h3>
+<p>SOAR 没有另立速度头，而是让校准动作诱导速度：</p>
+\[ \mathbf{u}_{\theta}(\mathbf{z}_t,t,r,\widetilde{\mathbf{c}})=\frac{\mathbf{z}_t-\widehat{\mathbf{A}}}{\max(t,\varepsilon_t)},\qquad \varepsilon_t=10^{-5} \]
+<p>这与像素 MeanFlow 的「数据→平均速度」同构。于是标准随机区间 MeanFlow（自引导目标 \( \widehat{\mathbf{v}}=w\mathbf{v}+(1-w)\mathrm{sg}[\mathbf{u}_{\theta}(\mathbf{z}_t,t,t,\widetilde{\mathbf{c}})] \)，\( w=2 \)；JVP 求方向导数；AdaptiveL2 回归）约束的是<strong>结构校准后的速度</strong>：先验不是加到速度目标上的一项，而是先改动作、再由动作改速度。另有端点对齐项，在真实推理条件 \( (t,r)=(1,0) \) 下再过一次同一生成器，令 \( \mathcal{L}_{\mathrm{end}}=\mathrm{AdaptiveL2}(\mathbf{x}-\widehat{\mathbf{A}}_{\mathrm{end}}) \)，把训练拉向一步推理的边界。总损失</p>
+\[ \mathcal{L}_{\mathrm{SOAR}}=\lambda_{\mathrm{struct}}\mathcal{L}_{\mathrm{struct}}+\lambda_{\mathrm{act}}\mathcal{L}_{\mathrm{act}}+\mathcal{L}_{\mathrm{MF}}+\lambda_{\mathrm{dis}}\mathcal{L}_{\mathrm{dis}}+\lambda_{\mathrm{end}}\mathcal{L}_{\mathrm{end}} \]
+<p>其中 \( \mathcal{L}_{\mathrm{act}}=\mathrm{SmoothL1}(\widehat{\mathbf{A}},\mathbf{x}) \)，\( \mathcal{L}_{\mathrm{dis}} \) 沿用 MP1 的特征离散正则。各基准共用外层权重 \( (\lambda_{\mathrm{struct}},\lambda_{\mathrm{act}},\lambda_{\mathrm{dis}},\lambda_{\mathrm{end}})=(0.05,0.01,0.5,0.05) \)，\( \mathcal{L}_{\mathrm{MF}} \) 系数为 1；结构头深度、观测编码器、块长与优化日程则按设置调整。</p>
+
+<h3>4.5 训练与推理的差异，以及失效条件</h3>
+<p><strong>推理</strong>三步：预测 \( \mathbf{C}^{s} \) 并拼出 \( \widetilde{\mathbf{c}} \)，采样高斯隐变量、评估一次 \( F_{\theta}(\epsilon,1,0,\widetilde{\mathbf{c}}) \)，再做一次谱校准；无 JVP、ODE 积分或迭代去噪，这就是 \( \mathrm{NFE}=1 \)。<strong>训练</strong>同时训结构头（谱监督）、U-Net（动作监督 + 离散正则）与 MeanFlow（JVP + 自引导 + 端点对齐）；结构头监督来自示范动作的 DCT，不需外部教师，但不能免训练，也不是蒸馏。</p>
+<p><strong>失效条件：</strong>其一，块很长时（RoboTwin 50 步要预测 50 个系数）小结构头可能预测不足高频；其二，\( K=T \) 把变换窗长与执行块长绑死，改块长即换目标维度、须重训；其三，\( \alpha \) 是全局标量，不能按通道/频带调强度，精细接触只能整体调。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>3D 端：Adroit 3 + Meta-World 50 共 53 任务，每任务 10 条示范、3 个种子，取 5 次最高评测均值；单卡 RTX 4090，观测窗 2、预测块 4，延迟按「生成一个动作块的墙钟时间」测。VLA 端：以 OpenPI 的 pi05_base 为主干、替换 \( \pi_{0.5} \) 的动作专家，LIBERO 训 10 步块执行 5 步、RoboTwin 50 步关节块，均训 100K 步。</p>
+<div class="wide">
+<table>
+<tr><th>基准 / 设置</th><th>SOAR（NFE=1）</th><th>π0.5 复现（NFE=10）</th><th>（NFE=2）</th><th>（NFE=1）</th></tr>
+<tr><td>LIBERO 平均（40 任务）</td><td><b>97.2</b></td><td>96.5</td><td>96.1</td><td>95.5</td></tr>
+<tr><td>RoboTwin 2.0（50 任务，clean-to-clean）</td><td><b>71.7</b></td><td>70.0</td><td>69.1</td><td>65.1</td></tr>
+</table>
+</div>
+<p class="caption">表：\( \pi_{0.5} \) 在不同动作专家评估次数下的成功率（%），SOAR 固定一次评估。</p>
+<p><strong>可引用的四个数：</strong>53 任务 3D 基准 83.9% / 8.7 ms，同表 MP1 75.9% / 8.1 ms、DP3 72.3% / 70.7 ms；LIBERO 97.2% 对复现 10 步 96.5%、1 步 95.5%（+0.7 / +1.7 pp）；RoboTwin 71.7% 对 70.0%、65.1%（+1.7 / +6.6 pp）；真机整理 82.5% 对 75.0%、70.0%，动作生成 27.79→2.33 ms、端到端 67.21→41.01 ms。</p>
+<img class="figure" src="figures/fig5-realworld.png" alt="SOAR 真机实验：整理任务与动态抓放的延迟、成功率与空抓次数对比">
+<p class="caption">Figure 5：左侧为真机平台；右上长程整理任务的动作生成延迟、端到端延迟与成功率；右下动态抓放的四次目标位移与放置成功率、空抓次数。</p>
+<div class="wide">
+<table>
+<tr><th>20 任务消融</th><th>SS</th><th>MC</th><th>AC</th><th>EA</th><th>平均 SR</th></tr>
+<tr><td>直接动作基线</td><td>–</td><td>–</td><td>–</td><td>–</td><td>69.3</td></tr>
+<tr><td>+ 结构监督 SS</td><td>✓</td><td>–</td><td>–</td><td>–</td><td>69.5</td></tr>
+<tr><td>+ 多频带条件 MC</td><td>✓</td><td>✓</td><td>–</td><td>–</td><td>70.5</td></tr>
+<tr><td>+ 谱校准 AC</td><td>✓</td><td>✓</td><td>✓</td><td>–</td><td>71.0</td></tr>
+<tr><td>SOAR（再加端点对齐 EA）</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><b>71.9</b></td></tr>
+<tr><td>去掉 MC / 去掉 AC</td><td>✓</td><td>–</td><td>✓</td><td>✓</td><td>70.7 / 70.3</td></tr>
+<tr><td>改用速度预测 u-pred</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>70.7</td></tr>
+</table>
+</div>
+<p class="caption">表：Adroit 3 + Meta-World 17 任务上的逐项消融，成功率为三次种子均值，最后两行为对照变体。</p>
+<p><strong>消融怎么读：</strong>结构先验净贡献约 +2.6 pp（69.3→71.9），但单加 SS 几乎为零（+0.2）：「预测出结构」本身没用，价值来自 MC 与 AC 把它<em>用起来</em>；谱校准比直接动作域修正多 1.0 pp（70.0→71.0），是 DCT 形式的主要证据；x-pred 对 u-pred 为 71.9/70.7。</p>
+<p><strong>这段数字不能怎么读。</strong>8.7 ms 只是动作头时间，VLA 端到端仍 41.01 ms（真机）；+8.0 pp 不是对多步的胜利——对手 MP1 同为一步，对 \( \pi_{0.5} \) 的 10 步只赢 0.7 pp；\( \pi_{0.5} \) 基线为本文复现值，与 96.9% 口径不同。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① <strong>完整谱 + 自适应加权</strong>：不截断、按相对能量给梯度，谱监督配方可单独拿走。② <strong>谱校准的闭式</strong>：正交完整 DCT 下退化为 \( (1-\alpha)\mathbf{A}_{\mathrm{base}}+\alpha\,\mathrm{IDCT}(\mathbf{C}^{s}) \)，即「向观测条件均值收缩」的轻量正则，几乎零延迟。③ <strong>动作反推速度</strong>：不改 MeanFlow 主体，只把速度目标换成校准动作。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「时序结构是一步生成的主瓶颈」在强主干下证据不足：LIBERO 只 +0.7 pp。② 「结构头能预测整段高频」未在 50 步长块上单独验证。③ 实测 \( \alpha \) 仅 0.08–0.12、门控 \( g \) 仅 ±0.005，结构通道数值上很弱，换场景是否仍有效未知。④ 「高频被截断」在本作不成立（保留完整谱），真正风险是高频<em>预测不足</em>。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>8.7 ms 对 MP1 的 8.1 ms 只多 0.6 ms；结构头与一次 DCT/IDCT 代价很小，不延长采样、不加教师。<strong>最小改造（只拿一半）</strong>：保留现有 \( \pi_{0.5} \) 动作专家，只加「观测→DCT 结构头→三频带条件」旁路与输出端一次谱校准（即只做 MC+AC），按消融约 +1.7 pp（69.5→71.0）。<strong>风险</strong>：校准是全局标量插值，接触段若需高频抖动会被抹平；且 \( K=T \) 把结构窗与执行块长耦合，缩短执行块重规划时结构头要换目标维度。</p>
+<p><strong>门槛：</strong>3D 端可复现（单卡、10 条示范）；VLA 端门槛高——需从 pi05_base 全量训 100K 步，且结构头输入维度、与 \( \pi_{0.5} \) 动作专家的对接细节论文未给全，照搬 3D 配方不保证复现。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先确认「输出是动作」。</b>若现有头是速度参数化，先切到 x-pred；验收：20 任务子集上 x-pred 不低于 u-pred。</li>
+<li><b>结构头先离线验。</b>固定观测，单训结构头预测动作块 DCT，报告各频带重建误差；高频带误差显著高于低频则先加宽或加深。</li>
+<li><b>门控与 \( \rho \) 从 0 起。</b>复现零初始化，记录训练后 \( \alpha=\tanh(\rho) \) 与 \( g_L,g_M,g_H \)；若 \( \alpha\gt0.3 \) 或门控远离 0，回查谱监督权重。</li>
+<li><b>块长变更必须重训。</b>把 \( K=T \) 写进配置检查；执行块从 10 改 5 或 50 时，结构头输出维度、频带切分、条件投影全部重建。</li>
+<li><b>分开测延迟。</b>分别计时结构头、U-Net、DCT/IDCT、校准；验收：结构旁路总计 \( \le0.6 \) ms。</li>
+<li><b>闭环加 A/B。</b>在精细接触（插孔、拧盖）任务上对比「有谱校准」与「无校准」；若校准版下降，说明 \( \alpha \) 在抹平高频，应改为按频带门控。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Di Xin, Mingfei Han, Genming Cui, Yuanxiang Chen, Xiaolong Wu, Siyu Ning, Xiaojun Chang, Zhihui Li, "SOAR: temporal Structure-guided One-step Action generation for Robotic manipulation", arXiv:2611.30363（2026-11 预印本）。数字取自 Table 2（37 任务）、Table 3（53 任务与延迟）、Table 4（LIBERO）、Table 5（RoboTwin 2.0）、Table 6（20 任务消融）、真机结果段与图；方法公式取自第 3 节与附录 A.1（结构细节、MeanFlow、端点对齐），损失权重取自附录 A.2。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../kinematic-meanflow/index.html">Kinematic MeanFlow · 速度场末段加速度</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏一步生成</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

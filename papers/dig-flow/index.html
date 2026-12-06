@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DiG-Flow / 传输差异作可信度信号｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-14</div>
+<div class="eyebrow">Paper Deep Read · 几何先验：把传输代价当可信度计，而不去改路径</div>
+<h1>Transport Discrepancy as a Reliability Signal for Vision-Language-Action Models</h1>
+<p>Wanpeng Zhang、Ye Wang、Hao Luo、Haoqi Yuan、Yicheng Feng、Chaoyi Xu、Sipeng Zheng、Qin Jin、Zongqing Lu（北京大学 / 中国人民大学 / BeingBeyond）· ECCV 2026 接收 · arXiv:2512.01715｜<a href="https://arxiv.org/abs/2512.01715">arXiv</a> · <a href="https://research.beingbeyond.com/dig">项目页</a></p>
+<p>题名说明：该文 v1 题为 <em>DiG-Flow: Discrepancy-Guided Flow Matching for Robust VLA Models</em>，当前 abs 页与 PDF 首页改用现名；本页按当前版正文写，模块名沿用 DiG / DiG-Refine。</p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没动采样器，只在动作专家入口插一个标量闸门：观测特征到动作嵌入的 sliced Wasserstein 代价，训练时给损失降权并加一层线性残差，推理时用同一闸门多算三轮动作块。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>不碰去噪步数、不蒸馏、不复用缓存，只加一个标量：观测特征与动作嵌入之间的 sliced 2-Wasserstein 代价 \(D\) 映射成闸门 \(g=\exp(-\tau D)\)，用来给 flow matching 损失加权，并在观测特征上加一层线性残差。LIBERO-Long 92.4→96.4，RoboCasa 50 示范下 \(\pi_{0.5}\) 41.4→52.6，真机 OOD 整任务 10–20%→30–40%。代价是每步多三次动作专家前向（A100 上约 +24 ms），训练墙钟增不到 3%。</p>
+<dl>
+<dt>最小可复用件</dt><dd>\(D=\frac{1}{M}\sum_m\frac{1}{T}\sum_i(\theta_m^\top h_i-\theta_m^\top\bar z)^2\) 加 \(g=\max\{g_{\min},\exp(-\tau D)\}\) 加 \(H+\lambda g\,\mathcal{R}(H)\)：一个 \(d\times d\) 线性层（约 1M 参数）、三个标量（\(\tau=1.0,\ \lambda=0.1,\ g_{\min}=0.05\)）、\(M=32\) 条随机投影。</dd>
+<dt>主要风险</dt><dd>训练期闸门用真值块、推理期用上一预测块，两侧 \(D\) 不同分布且论文未量化；\(D\) 未归一化，\(\tau\) 只在同一特征尺度下可比；单质心把整块动作压成一点，时序模式质心相近时失效。</dd>
+<dt>复现门槛</dt><dd>需拿到动作专家输入投影 \(f\) 的权重并在其前插一层线性残差，属于要重训的改造：8×A800 上 LIBERO 约 10 小时、RoboCasa 约 20 小时。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>把 flow matching 的「传输」视角反用成自评信号：改条件表示，不改生成路径。</p>
+<p><strong>做了什么：</strong>取观测特征分布与动作嵌入分布（动作专家输入投影给出的质心）之间的 sliced 2-Wasserstein 代价，经指数映射成闸门，驱动线性残差与损失重加权；推理期用同一闸门对动作块做三轮重算。</p>
+<p><strong>换来什么：</strong>增益集中在偏移与长时程——真机 OOD 整任务 10–20% 到 30–40%；代价信号还能当 rollout 级失败检测（AUROC 0.82–0.84）。</p>
+<p><strong>代价：</strong>不动采样步数，不加速反而变慢；新增约 1M 参数与一次全量重训。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>条件与先验</strong>：不改生成路径形状，改动作专家收到的条件表示，并在推理期围绕同一条件重算动作块。<strong>生成路径</strong>与<strong>评测</strong>部分涉及——速度场目标 \(u(x_t,t,a)\) 一字未改，评测换来的是偏移与长时程下的成功率，没有延迟的正面数字。</p>
+<div class="flowline"><span class="part">生成路径</span><span>去噪步数</span><span>执行时域</span><span class="on">条件与先验</span><span>动作接口</span><span class="part">评测</span></div>
+<p><strong>它不是加速方法：</strong>去噪步数不变、不蒸馏、不做复用，反而每步多跑三次动作专家前向。<strong>在线性完全因果：</strong>\(D\) 只读当前 \(H_t\) 与上一步留下的动作块，不用未来帧与 oracle 状态，代价是闸门滞后一步。</p>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>传输代价 \(D\)</td><td>标量，未归一化</td><td>\(O(TM)\)，\(M=32\)，无排序、无 Sinkhorn</td><td>否，依赖 \(f\)</td><td>因果</td></tr>
+<tr><td>闸门 \(g\)</td><td>\([g_{\min},1]\)</td><td>一次指数</td><td>否</td><td>同上</td></tr>
+</table>
+</div>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>连续动作头的 VLA 会无条件输出一个动作块，哪怕当前观测已把 backbone 表征推出了动作头能可靠解码的区域。论文把这块区域叫<strong>低维可解码流形</strong>：固定 backbone 与动作头下只有一部分表征能稳定解码，偏移与长时程滚动把特征推离它，动作头照旧给块但条件很差，误差沿控制步放大。</p>
+<p>观察来自 flow matching 自己的读法：它用 ODE 把噪声分布<em>传输</em>到动作分布，那么「观测特征分布到动作表征分布」的传输代价可在同一语言下定义，漂移时升高。可证伪的假设是——<strong>偏离可解码区域的程度，能被单次前向内算出的传输代价单调读出</strong>；成立条件是 \(f\) 与 backbone 特征共享坐标系、\(f\) 没被训塌、代价便宜到每步都能算。末一条决定估计器必须闭式，也是它与 OT-CFM 的分野：那些改概率路径，本文只当辅助信号。</p>
+<p><strong>本页判断：</strong>前两条只有一条训练曲线与两组消融间接支持，第三条靠点质量近似硬解；真正没回应的是可比性——代价未归一化，换模型就得重标温度。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-framework.png" alt="DiG 框架总图：(a) 在视觉语言 backbone 与动作专家之间插入 DiG 模块；(b) DiG block 内部用闸门与差异调制动作专家输入">
+<p class="caption">Figure 1：(a) backbone 末几层的观测特征经 DiG 进入 flow matching 动作专家，旁支为 DiG-Refine 的迭代路径；(b) DiG block 内动作块的观测投影与观测特征算出差异 \(D(\mu_H,\mu_Z)\)，经 \(g=\phi(D)\) 同时调制动作专家的输入与输出。</p>
+
+<h3>4.1 共用的特征空间与不对称的两个分布</h3>
+<p>输入是观测 \(o\)（\(224\times224\) RGB 加本体状态）与指令，backbone 输出 \(H=(h_1,\ldots,h_T)\in\mathbb{R}^{T\times d}\)（\(d=1024\)，\(T\) 为序列长度，论文未给取值），即动作专家消费的接口。动作块 \(a\in\mathbb{R}^{K\times d_a}\)，\(K=16\)，LIBERO 上 \(d_a=7\)。</p>
+<p>动作侧不另建编码器，复用动作专家<strong>已有的输入投影</strong> \(f:\mathbb{R}^{d_a}\rightarrow\mathbb{R}^{d}\)：\(z_k=f(a_k)\)，取质心 \(\bar z=\frac{1}{K}\sum_k z_k\) 广播成 \(Z\in\mathbb{R}^{T\times d}\)。代价是 \(\mu_H=\frac{1}{T}\sum_i\delta_{h_i}\) 有 \(T\) 个点、\(\mu_Z\) 是点质量——这个不对称是全文最关键的工程选择，也是几乎所有局限的来源。</p>
+
+<h3>4.2 估计器：点质量让 sliced Wasserstein 有闭式</h3>
+<p>代价取 sliced 2-Wasserstein：两侧投影到 \(M\) 个随机单位方向，每维算 \(W_2^2\) 再平均。</p>
+\[ D(\mu_H,\mu_Z)=\frac{1}{M}\sum_{m=1}^{M}W_2^2\big(\langle\theta_m,\mu_H\rangle,\langle\theta_m,\mu_Z\rangle\big) \]
+<p>因 \(\mu_Z\) 是点质量，每项退化成均方偏差，记 \(u_i=\theta^\top h_i\)、\(v=\theta^\top\bar z\)：</p>
+\[ D_\theta=W_2^2\big(\langle\theta,\mu_H\rangle,\langle\theta,\mu_Z\rangle\big)=\frac{1}{T}\sum_{i=1}^{T}(u_i-v)^2 \]
+<p>于是不需要显式代价矩阵、不用排序、没有 Sinkhorn 迭代，复杂度 \(O(TM)\)；\(M=32\) 条方向每轮重采样、不学习，方差按 \(\operatorname{Var}(D_\theta)/M\) 下降，故 \(M=16\) 已有大部分增益。样本量是 \(T\) 个 token 对一个质心、\(M=32\) 条切片；代价<strong>逐样本</strong>算、公式里没有 batch 级统计量，但也没有跨样本的归一化基准。\(D\) 的独立计时<strong>论文未给出</strong>。</p>
+
+<h3>4.3 训练期：闸门、残差与损失重加权</h3>
+\[ g=\max\{g_{\min},\exp(-\tau D)\},\qquad \tilde H=H+\lambda\,\bar g\,\mathcal{R}(H),\qquad J(\theta)=\mathbb{E}\big[\bar g\,\mathcal{L}_{\mathrm{FM}}(\theta;\tilde H,a^{\mathrm{gt}})\big] \]
+<p>\(\mathcal{R}\) 是作用在归一化后上下文特征上的单个线性映射；\(\tau=1.0\)、\(\lambda=0.1\)、\(g_{\min}=0.05\)。参数增量 \(d^2+d\) 在 \(d=1024\) 时约 1M，不到任一 backbone 的 0.1%。<strong>梯度路由是这节核心：</strong>训练时 \(\bar g=\operatorname{sg}(g)\)，前向值不变、只切断 \(D\rightarrow g\) 的反传，\(f\) 与 \(\mathcal{R}\) 仍正常吃梯度；不切的话策略会把诊断分数做小，信号当场失效。训练期用真值块算 \(Z\) 与 \(g\)、动作专家只吃加噪插值 \(x_t\)，这同时埋下训练/推理的分布差。</p>
+<p><strong>重加权在分布上做了什么，论文写成一条定理。</strong>数据看成相干对与捷径对的混合，加权等价于在 \(Q\propto g\cdot P\) 上训练，其中 \(P=(1-\rho)P_{\mathrm{coh}}+\rho P_{\mathrm{sh}}\)；若闸门在每个分量上为常数且 \(g_1&gt;g_0\)，则有</p>
+\[ \rho_Q=\frac{\rho\,g_0}{(1-\rho)g_1+\rho\,g_0}&lt;\rho,\qquad \big|\mathbb{E}_Q[\ell]-\mathbb{E}_{P_{\mathrm{coh}}}[\ell]\big|\le\rho_Q \]
+<p>条件是理想化的分量常数闸门；闸门连续时只要 \(\mathbb{E}_{P_{\mathrm{coh}}}[g]&gt;\mathbb{E}_{P_{\mathrm{sh}}}[g]\) 即同一逻辑成立。力度有限：它不承诺上限提高，只说训练分布往相干一侧挪了一点。</p>
+
+<h3>4.4 闸门形状的来历：局部命题，不是全局保证</h3>
+<p>单投影项 \(D_\theta\) 在残差独立同分布 \(\mathcal{N}(0,\sigma^2)\) 下是 \(\frac{\sigma^2}{T}\chi^2_T\)，密度 \(\propto D_\theta^{T/2-1}\exp(-TD_\theta/2\sigma^2)\)：大 \(D\) 尾部指数衰减，故 \(\exp(-\tau D)\) 保序。条件是残差互不相关且同方差；若相关，\(D_\theta\) 变成二次型，但期望仍跟踪散布 \(\mathbb{E}[D_\theta]=\frac{1}{d}\operatorname{tr}(\hat\Sigma_{\mathrm{res}})\)，只影响 \(\tau\) 标定。论文自认这是<strong>局部</strong>论证。</p>
+
+<h3>4.5 推理期：DiG-Refine 与它没有承诺的事</h3>
+<img class="figure" src="figures/fig2-transport-curve.png" alt="训练过程中传输代价随步数变化的曲线，含原始值与平滑值">
+<p class="caption">Figure 2：训练中传输代价的平均值。横轴为训练步、纵轴为代价，浅色为原始值、深色为平滑曲线；代价在约 5000 步达峰后回落，稳定在 0.4 附近而非塌到 0。</p>
+<p>推理期有循环依赖：闸门要当前预测，预测又要闸门。解法是用上一步的块破环，\(g^{\mathrm{prev}}=\phi\big(D(\mu_{H_t},\mu_{Z(\hat a_{t-1})})\big)\)，得 \(H^{(0)}=H_t+\lambda g^{\mathrm{prev}}\mathcal{R}(H_t)\) 与 \(\hat a_t^{(0)}\)，之后每轮用本轮预测重算：</p>
+\[ \hat a_t^{(i+1)}=\mathrm{FMHead}\Big(H_t+\lambda\,\phi\big(D(\mu_{H_t},\mu_{Z(\hat a_t^{(i)})})\big)\mathcal{R}(H_t)\Big) \]
+<p>执行 \(\hat a_t^{(N)}\) 的第一个动作后重规划，所有实验取 \(N=3\)（\(N=0\) 即只用上一步闸门的单趟版）。方向上是 <strong>trust-gated 而非 error-gated</strong>：\(D\) 大时闸门小、条件特征贴近原样，而不是让残差做更大的修正；要等预测块与观测变兼容，残差才被允许多出力。</p>
+<p>必须照原文写清：<strong>论文明确不假设该迭代有收缩性定理</strong>，理由是这样的界需要针对架构的 Lipschitz 常数；它只主张「阻尼」，读成「引导迭代收敛」是超额解读。开销上 backbone 只跑一次、\(H\) 与 \(\mathcal{R}(H)\) 缓存，每轮只多一次动作专家前向，\(\pi_{0.5}\) 在 A100 上约 8 ms/轮，收益主要在 \(N=0\rightarrow1\)。</p>
+
+<h3>4.6 失效条件</h3>
+<p>论文自列两条。<strong>特征级自洽但物理不可行：</strong>任务几何超出共享特征空间的表达力（如极薄物体的接触约束不被线性 \(f\) 捕捉），代价很低、闸门很高，被判为可信。<strong>早期子任务失败后</strong>场景被推到示范支撑集之外，闸门给出高差异，但一层线性残差救不回可行块。本页补一条：单质心抹掉块内时序结构，两种时序模式质心相近即不可分。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>两 backbone：\(\pi_{0.5}\) 与 GR00T-N1。仿真为 LIBERO（40 任务 ×50 示范 ×50 rollout）与 RoboCasa（24 个厨房任务、50 示范）；真机为 FR3 加 Inspire 灵巧手（4 任务 ×20 分布内 +20 OOD）与 PND Adam-U 人形。共用一套超参，\(\tau=1.0\)、\(\lambda=0.1\)、\(g_{\min}=0.05\)、\(M=32\)、\(N=3\)、\(K=16\)。</p>
+<div class="wide">
+<table>
+<tr><th>设置</th><th>基线</th><th>+DiG</th><th>差</th></tr>
+<tr><td>\(\pi_{0.5}\) · LIBERO 平均</td><td>96.9</td><td>98.3</td><td>+1.4</td></tr>
+<tr><td>\(\pi_{0.5}\) · LIBERO-Long</td><td>92.4</td><td>96.4</td><td>+4.0</td></tr>
+<tr><td>GR00T-N1 · LIBERO 平均</td><td>93.9</td><td>95.3</td><td>+1.4</td></tr>
+<tr><td>\(\pi_{0.5}\) · RoboCasa 平均</td><td>41.4</td><td>52.6</td><td>+11.2</td></tr>
+<tr><td>\(\pi_{0.5}\) · RoboCasa 门/抽屉类</td><td>57.8</td><td>73.4</td><td>+15.6</td></tr>
+<tr><td>GR00T-N1 · RoboCasa 平均</td><td>36.0</td><td>43.2</td><td>+7.2</td></tr>
+</table>
+</div>
+<p class="caption">表 1：LIBERO 与 RoboCasa 的成功率（%），两列为各自的平均值或类别值，差为绝对百分点。</p>
+<p>真机增益随偏移强度上升：OOD 整任务基线只剩 10–20%，加 DiG 后为 30–40%；Spray-Plant 在 OOD 下子任务 35→60、整任务 10→30；Adam-U 三物体未见背景 25→40。加时变噪声后 LIBERO-Long 从 68.6 到 80.4（+11.8），短时程的 Spatial 反掉 0.2–1.4。</p>
+<div class="wide">
+<table>
+<tr><th>消融（LIBERO 平均）</th><th>成功率</th><th>相对完整版</th></tr>
+<tr><td>完整 DiG</td><td>98.3</td><td>—</td></tr>
+<tr><td>固定闸门 \(g=0.5\)</td><td>92.3</td><td>−6.0</td></tr>
+<tr><td>随机闸门</td><td>89.8</td><td>−8.5</td></tr>
+<tr><td>去掉残差（\(\lambda=0\)）</td><td>97.3</td><td>−1.0</td></tr>
+<tr><td>学习式标量闸门</td><td>97.5</td><td>−0.8</td></tr>
+<tr><td>代价换余弦 / MMD / Sinkhorn</td><td>96.5 / 96.8 / 97.9</td><td>−1.8 / −1.5 / −0.4</td></tr>
+</table>
+</div>
+<p class="caption">表 2：两项消融。代价一列固定闸门形式、只换 \(D\) 的度量；闸门一列固定 sliced Wasserstein、只换调制方式。</p>
+<p>读法：固定与随机闸门分别掉 6.0 与 8.5，说明<strong>样本自适应</strong>才是收益主源；去掉残差只掉 1.0，说明重加权已占大头；Sinkhorn 只掉 0.4，换更精确的 OT 不划算。\(\max_t D_t\) 的 AUROC 为 0.82（LIBERO-Long）与 0.84（Perturb-OOD）。</p>
+<p><strong>不能怎么读。</strong>不能当加速比——同样步数下 DiG 更慢；也不能跨 backbone 比增益幅度：LIBERO 上基线已 96.9、逼近天花板，+1.4 与 +11.2 不是同一量级的信息。真机每格 20 次，波动撑不起类别差异。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 用动作专家<strong>自己的输入投影</strong>当动作侧锚点，不加编码器；② 点质量让 sliced \(W_2\) 有闭式，无排序无 Sinkhorn，这是它能进 10 Hz 循环的唯一理由；③ \(\operatorname{sg}\) 只切 \(D\rightarrow g\)、不切 \(f\) 与 \(\mathcal{R}\)，「信号可读不可优化」可搬到别的自评门控上。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 特征尺度不变：\(D\) 未归一化，换 backbone 或相机增益都要重标 \(\tau\)；② 训练与推理的 \(D\) 同分布：一边真值块、一边上一步预测块；③ 单质心代表整块：多阶段长块会被平均掉；④ 0.82 的 AUROC 是 episode 级。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>每步多三次动作专家前向：\(\pi_{0.5}\) 这种「backbone 大、动作专家小」的配比下 24 ms 可接受，动作头更重时比例会翻转。更要紧的是「低差异 ≠ 正确」：特征级自洽但物理不可行的情形会拿到高闸门，不产生可观测信号；高差异也不保证残差能救回来。它只能当<em>软降权与软保守</em>，不能当硬安全门。</p>
+<p><strong>能否当在线失败检测：</strong>能，但按 episode 级用——把 episode 内最大代价当阈值（AUROC 0.82–0.84）触发重算；per-step 阈值未标定，单步报警会随质心跳变。</p>
+<p><strong>最小改造</strong>只需插一层 \(d\times d\) 线性残差加一个标量权重：确认 \(f\) 的输出量级得到 \(\bar z\)，用 32 条方向算 \(D\)，取 \(g=\exp(-\tau D)\)。风险是闸门随特征尺度漂移，以及把「分布不匹配」与「任务失败」混为一谈。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先验 \(D\) 的量级。</b>在目标 backbone 上跑 200 个 batch，记录 \(D\) 的中位数；验收：闸门落在 0.2–0.9 的样本占多数，否则重标 \(\tau\)。</li>
+<li><b>先复现单趟再上迭代。</b>先做 \(N=0\)，验收：LIBERO-Long 相对基线回升 \(\ge2\) pp；再开 \(N=3\)，若增益 &lt;0.5 pp 说明瓶颈不在精修。</li>
+<li><b>切梯度必须验。</b>确认 \(\operatorname{sg}\) 只挂在 \(g\) 上、\(f\) 与 \(\mathcal{R}\) 仍收到梯度；验收：5k 步后 \(D\) 的平滑曲线不塌成常数（论文稳定在 0.4 附近）。</li>
+<li><b>用闸门做离线诊断。</b>把 \(\max_t D_t\) 与 rollout 成败画 ROC，AUROC \(\ge0.75\) 才接在线监控。</li>
+<li><b>测长块质心失效与延迟账。</b>构造两个阶段的复合任务，比较单质心与分时段双质心；若单质心的 \(D\) 在两阶段间几乎不变，就得换分时段代价。同时测 \(N=0\) 与 \(N=3\) 单步耗时，增量不得超过控制周期的 30%。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Wanpeng Zhang, Ye Wang, Hao Luo, Haoqi Yuan, Yicheng Feng, Chaoyi Xu, Sipeng Zheng, Qin Jin, Zongqing Lu, "Transport Discrepancy as a Reliability Signal for Vision-Language-Action Models", ECCV 2026 接收，arXiv:2512.01715（v1 题名 "DiG-Flow: Discrepancy-Guided Flow Matching for Robust VLA Models"）。数字取自 Table 1–7（依次为 LIBERO、RoboCasa、时变扰动、Franka 真机、Adam-U 与视觉偏移、度量与闸门消融、可靠性诊断）；开销取自 §4.5，超参取自附录 B。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">返回专题四 · 动作头生成路径</a> · <a href="../prime-w0/index.html">PRIME W0 · 从世界模型取物理先验</a> · <a href="../let-it-be-simple/index.html">Let It Be Simple · 一步动作生成</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

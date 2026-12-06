@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3DThinkVLA｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-21</div>
+<div class="eyebrow">Paper Deep Read · 空间先验：把 3D 感知与 3D 推理分别烧进两层特征</div>
+<h1>3DThinkVLA: Endowing Vision-Language-Action Models with Latent 3D Priors via 3D-Thinking-Guided Co-training</h1>
+<p>Jiaxin Shi、Xidong Zhang、Fucai Zhu、Zhe Li、Siyu Zhu、Weihao Yuan（上海交通大学、哈尔滨工业大学、南洋理工大学、复旦大学、南京大学、Daimon Robotics、大湾区大学）· NeurIPS 2026 模板预印本｜<a href="https://arxiv.org/abs/2606.04436">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">只换动作头的输入条件：几何对齐第 18 层视觉特征，推理对齐一个锚点 token，两路相加进动作查询。推理时 VGGT 与教师支全拆，只留两个 MLP。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>不改动作头，只改动作头的输入条件：几何在视觉编码器第 18 层对齐 VGGT，推理在 VLM 的一个锚点 token 上对齐教师提示，两路相加进动作查询，推理时 VGGT 与教师支全拆掉。LIBERO 平均 98.7%（Spatial 与 Object 双 100.0），LIBERO-Plus 零样本 81.0%，真机 88.0 / 93.3 / 61.3%。但仅 3D 共训就贡献 +2.1 pp，三个紧耦合模块合起来只再多 0.8。</p>
+<dl>
+<dt>最小可复用件</dt><dd>两个 MLP 加一个 token。几何支：\( \mathcal{L}_{\text{geo}} = 1-\mathcal{S}(\mathcal{F}^{3D}, \mathcal{G}(\mathcal{F}_v)) \)，\( \mathcal{F}_v \) 取视觉编码器第 18 层；推理支：共享锚点 \( \tau_R \) 的师生隐状态余弦对齐，同权重、教师端 stop-grad。部署只留 \( \mathcal{G} \) 与 \( \mathcal{R} \)。</dd>
+<dt>主要风险</dt><dd>「感知进浅层、推理进深层」只由一个层号（18）承担，无层号消融；LIBERO 两个 suite 已触顶，0.4–0.8 pp 的模块差值没有方差支撑；LIBERO-Plus 的 Robot（64.5）与 Language（78.0）两维反而低于基线。</dd>
+<dt>复现门槛</dt><dd>8×A100、Qwen3-VL-2B 加 OFT 式头、训练时长 1.5×。要 VGGT 前向产 \( \mathcal{F}^{3D} \)，加 24k SR-CoT 与 24k LLaVA 图文。损失权重给了（0.5 / 0.5，VLM 项 0.1），共训 batch 配比、锚点初始化、18 层的选取依据都没给。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>它把 3D 感知与 3D 推理当成两种能力，分别注入两个特征层级，而不是像 SpatialVLA 那样往输入里塞 3D。</p>
+<p><strong>做了什么：</strong>低层几何走视觉编码器第 18 层，用 MLP 把 patch 特征对齐到 VGGT；高层推理走 VLM 的 token 隐空间，在任务指令后插一个共享锚点 \( \tau_R \)，教师用 3D 推理提示、学生用动作提示，同权重、教师端截梯度，学生锚点经 adapter 对齐教师锚点。<strong>换来：</strong>LIBERO 98.7%、LIBERO-Plus 零样本 81.0%（相机扰动 73.8% 对 Qwen3-VL-OFT 的 47.0%）、真机 88.0 / 93.3 / 61.3%。<strong>代价：</strong>训练算力 +50%，且三个模块相对「仅 3D 共训」只多 0.8 pp。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个环节只主命中一格：<strong>条件与先验</strong>。head 是 OFT 式 L1 回归 chunk，没有去噪过程，「去噪步数」为空；执行时域固定；两路先验加在动作查询隐状态上，正是 head 入口，故「生成路径」只标部分涉及。</p>
+<div class="flowline"><span class="part">生成路径</span><span>去噪步数</span><span>执行时域</span><span class="on">条件与先验</span><span>动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>训练是否可免</th><th>在线性</th><th>部署时保留</th></tr>
+<tr><td>低层几何（VGGT 特征）</td><td>视觉 patch</td><td>否，需 VGGT 前向</td><td>单帧因果</td><td>丢 VGGT，留几何 adapter</td></tr>
+<tr><td>高层推理（教师锚点）</td><td>单个 token</td><td>否，需教师支前向</td><td>单帧因果，师生同观测</td><td>丢教师支，留推理 adapter</td></tr>
+<tr><td>动作</td><td>7-DoF × H</td><td>是（动作标签）</td><td>因果</td><td>保留</td></tr>
+</table>
+</div>
+<p>三条支路全部单帧因果，不用历史帧、未来帧或 oracle 状态；上游假设 head 按 OFT 方式聚合 action-query 隐状态，下游是 7-DoF 末端增量加夹爪。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>显式 3D 那条路（点云、深度进 head 或 backbone）依赖传感器、常要改主干；隐式对齐那条路（视觉特征对到 3D 基座）的风险是打乱原有的视觉-语言对齐。两者共同短板是只给<strong>低层几何</strong>，给不了「物体在哪、朝向如何、谁更近」这类高层推理，而桌面操控要的恰是后者。</p>
+<img class="figure" src="figures/fig1-gap.png" alt="3DThinkVLA 的问题诊断图：共训管线、仅共训时的动作捷径，以及 LIBERO 与 LIBERO-Plus 上的注意力对比">
+<p class="caption">Figure 1：(a) 共训管线；(b) 仅用 3D 数据共训时，动作提示与 3D 推理提示之间存在断层；(c) 用注入把两侧接上；(d)(e) 两类基准上「仅共训」与完整方法的注意力对比。</p>
+<p>共训暴露了更隐蔽的现象，作者叫 <strong>prompt-induced reasoning gap</strong>：同一组权重，3D VQA 提示能激活空间推理，换成动作提示，模型就绕开先验、退回动作捷径。诊断可写成一句可证伪的话：<strong>空间推理是被「提示」门控的，不是被「任务」拥有的</strong>；若成立，就不必生成 CoT 文本，只要把两种提示下的同一个隐状态对齐。</p><p><strong>本页判断：</strong>这是全文最有价值也最薄弱的部分。把「共训没用」归因到提示格式而非数据量，方向有启发；但证据只有一张注意力热图和一条梯度相似度曲线，没有「同一模型只换提示」的定量对照，gap 大小始终由下游成功率反推。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig2-method.png" alt="3DThinkVLA 总框架：共训、几何感知、在线推理蒸馏与空间增强动作注入四个面板">
+<p class="caption">Figure 2：(a) VLA 数据与 3D 推理数据共训的主干；(b) 视觉中间特征经几何 adapter 对齐 3D 基座；(c) 师生共享锚点的隐空间蒸馏；(d) 几何与推理特征在动作查询 token 上相加。</p>
+
+<h3>4.1 输入与条件</h3>
+<p>策略仍写成 \( \hat{A}_t=\pi_\Theta(I_t, L, \tau_A) \)，但指令被拆开并插入一个推理锚点：</p>
+\[ \hat{A}_t=\pi_\Theta\big(I_t,\ L_{\text{task}},\ \tau_R,\ L_{\text{action}},\ \tau_A\big) \]
+<p>\( \tau_R \) 放在任务指令之后：因果注意力下它能看到全部视觉观测与任务语义，又看不到后面的动作解码，不会被动作 token 污染；动作查询 \( \tau_A \) 放在动作指令之后，于是能读到锚点携带的推理信息。</p>
+
+<h3>4.2 低层几何：走视觉编码器的中间层</h3>
+<p>取视觉编码器<strong>第 18 层</strong>的 patch 级特征 \( \mathcal{F}_v\in\mathbb{R}^{B\times C\times H_v\times W_v} \)，经几何 adapter \( \mathcal{G} \)（MLP + LayerNorm）投到几何隐空间，再与 VGGT 输出的 \( \mathcal{F}^{3D}\in\mathbb{R}^{B\times C_f\times H_f\times W_f} \) 做 patch 级对齐。分辨率不一致，先用双线性插值把 \( \mathcal{F}^{3D} \) 拉到 \( \mathcal{F}_v \) 的尺寸：</p>
+\[ \mathcal{L}_{\text{geo}}=1-\mathcal{S}\big(\mathcal{F}^{3D},\ \mathcal{G}(\mathcal{F}_v)\big) \]
+<p>对齐的是<strong>特征</strong>不是坐标：VGGT 只当前向教师，不输出点云给下游，所以部署时整支可拆。损失用余弦而非 L2，只约束方向、不约束幅值——两路特征来自不同预训练，范数本就不可比。选特征层而非 token 层，是为了不碰已对齐好的图文 token 空间。论文没说明视觉编码器总深度、18 怎么选的，也没做层号消融——「感知该进较浅层级」这一主张，实际上全部由这一个超参承担。</p>
+
+<h3>4.3 高层推理：走 token 隐空间，同权重师生蒸馏</h3>
+<p>师生共享参数，唯一差别是提示词：教师用 \( L_{\text{teacher}} \)（3D 空间推理提示），学生用 \( L_{\text{action}} \)（动作提示），视觉观测完全相同。教师锚点隐状态截断梯度：</p>
+\[ H^{R}_{\text{teacher}}=\text{sg}\big(f_\theta(I_t, L_{\text{task}}, L_{\text{teacher}}, \tau_R)\big),\qquad \hat{H}^{R}_{\text{student}}=f_\theta(I_t, L_{\text{task}}, \tau_R, L_{\text{action}}, \tau_A) \]
+<p>直接对齐会梯度爆炸并破坏指令跟随，所以先让学生锚点过推理 adapter \( \mathcal{R} \)（同为 MLP + LayerNorm），再做 token 级余弦蒸馏：</p>
+\[ \mathcal{L}_{\text{reasoning}}=1-\mathcal{S}\big(H^{R}_{\text{teacher}},\ \mathcal{R}(\hat{H}^{R}_{\text{student}})\big) \]
+<p><strong>其一</strong>，师生同权重意味着不需要第二个模型，也不需要自回归生成教师文本，这是它和特权信息加 KL 那条路线（98.1%，更慢更不稳）的关键区别；同权重还有个副作用——两边 token 分布本就接近，蒸馏目标不会随训练漂得太快。<strong>其二</strong>，stop-grad 是为保住教师支的推理能力、加快收敛。<strong>其三</strong>，同权重蒸馏有塌缩风险，作者用格式约束对冲：在 3D VLM 数据上要求模型<strong>把锚点作为第一个输出 token</strong>，后续推理文本以它为条件生成，锚点被迫承载 3D 推理内容。</p>
+
+<h3>4.4 注入、共训与推理期裁剪</h3>
+<p>两路特征各用一个 MLP 投到动作隐空间，得 \( H^{A}_{\text{geo}} \) 与 \( H^{A}_{\text{reasoning}} \)，与动作查询末层隐状态 \( H_A \) 逐元素相加后送进动作头：</p>
+\[ \hat{A}_t=\text{ActionHead}\big(H_A+H^{A}_{\text{geo}}+H^{A}_{\text{reasoning}}\big) \]
+<p>训练时对两路特征做随机 dropout，既平衡三者影响，也让模型在缺条件时能工作。附录融合消融显示相加（98.7）优于门控（98.4）与交叉注意力（98.0）。</p>
+<p>共训是双 dataloader：每步两次前向（一个 VLA batch、一个 VLM batch），梯度累加后一次反传，总损失为</p>
+\[ \mathcal{L}_{\text{vla}}=\mathcal{L}_{\text{action}}+\lambda_a\mathcal{L}_{\text{geo}}+\lambda_d\mathcal{L}_{\text{reasoning}},\qquad \mathcal{L}_{\text{vlm}}=\lambda_{3D}\mathcal{L}_{\text{CE}} \]
+<p>其中 \( \mathcal{L}_{\text{action}} \) 是动作 chunk 的 L1，\( \lambda_a=\lambda_d=0.5 \)，VLM 项权重 0.1。账面上一步有三次前向（VLA、VLM、教师）但只有一次反传，作者报的总开销是 1.5×——低于按前向次数估的 3×，说明 VLM 那一路实际占比不大；论文没给分项计时。共训数据不是仿真深度，而是<strong>真实图像加机器生成的 3D 伪标签</strong>：OpenImages 自然图，SAM2 出掩码、Depth Anything V2 估深度、位姿估计出三维坐标与朝向，再算欧氏距离与方向余弦得到「在左边」「更近」这类标签，按三个难度构成 Basic3D-QA、SpatialReasoning-QA、SR-CoT。实际用 24k SR-CoT 加 24k LLaVA，1:1——掺 LLaVA 是为防遗忘。</p>
+
+<h3>4.5 训练与推理的差异，以及失效条件</h3>
+<p>推理期只留几何 adapter、推理 adapter 和两个投影 MLP，丢掉 VGGT 与整个教师支，输入只有 2D 图像。这就是「隐式」的全部含义：3D 先验不是在推理时算出来的，而是<strong>共训期间被写进 adapter 与主干权重</strong>，推理只做一次前向。</p>
+<p>失效条件有三。<strong>一，</strong>几何支的对齐目标依赖 VGGT 在目标域的输出质量，桌面近景、透明物体、强反光下 VGGT 本身不稳，论文只在 LIBERO 与自采真机上验证过。<strong>二，</strong>推理支依赖共训数据里「锚点作首 token」这一格式，换成自己的 3D 数据而不重建格式，锚点会退化成占位符，蒸馏变成噪声对齐。<strong>三，</strong>两路直接相加假设已投到同一尺度；论文用 dropout 缓解，却没给范数统计，换 backbone 后平衡无法保证。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>设置：StarVLA + Qwen3-VL-2B + OFT 式头，8×A100 训练、单卡评测。LIBERO 每任务 50 条示范、50 trials（每 suite 500）；LIBERO-Plus 为训完 LIBERO 后的零样本迁移，7 个扰动维；SimplerEnv 在 SimplerFractal 上训、Simpler-Bridge 上测；真机 Realman 7-DoF 双相机，每任务 100 条示范、50 trials。</p>
+<div class="wide">
+<table>
+<tr><th>LIBERO-Plus（零样本）</th><th>Camera</th><th>Robot</th><th>Language</th><th>Light</th><th>Background</th><th>Noise</th><th>Layout</th><th>Avg</th></tr>
+<tr><td>OpenVLA-OFT</td><td>56.4</td><td>31.9</td><td>79.5</td><td>88.7</td><td>93.3</td><td>75.8</td><td>74.2</td><td>69.9</td></tr>
+<tr><td>Qwen3-VL-OFT</td><td>47.0</td><td>60.1</td><td><b>87.0</b></td><td>96.3</td><td><b>95.3</b></td><td>73.1</td><td>79.2</td><td>75.0</td></tr>
+<tr><td>ABot-M0</td><td>60.4</td><td><b>67.9</b></td><td>86.4</td><td>96.2</td><td>91.6</td><td><b>86.4</b></td><td><b>82.6</b></td><td>80.5</td></tr>
+<tr><td>3DThinkVLA</td><td><b>73.8</b></td><td>64.5</td><td>78.0</td><td><b>98.4</b></td><td>94.8</td><td>84.7</td><td>81.5</td><td><b>81.0</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 2：LIBERO-Plus 七个扰动维上的成功率（%），全部为零样本迁移。</p>
+<p><strong>三个读数。</strong>① LIBERO 平均 98.7%（Spatial / Object 双 100.0，Long 95.8），同表 SpatialForcing 98.5、3D-CAVLA 98.1、OpenVLA-OFT 97.1。② LIBERO-Plus 81.0% 对 ABot-M0 的 80.5%，但结构不均：相机维 73.8%（比 Qwen3-VL-OFT 高 26.8 pp）是最大单项增益；Robot 与 Language 两维反而落后。③ SimplerEnv WidowX 平均 72.9%（VITA 71.5、UniVLA 69.8）；真机 88.0 / 93.3 / 61.3%，对照 \( \pi_0 \) 的 63.3 / 82.0 / 51.3。</p>
+<div class="wide">
+<table>
+<tr><th>消融（LIBERO）</th><th>Spatial</th><th>Object</th><th>Goal</th><th>Long</th><th>Avg</th></tr>
+<tr><td>R1 基线</td><td>93.6</td><td>99.6</td><td>97.4</td><td>92.6</td><td>95.8</td></tr>
+<tr><td>R3 仅 3D 共训</td><td>99.8</td><td>100.0</td><td>98.8</td><td>93.0</td><td>97.9</td></tr>
+<tr><td>R4 ＋几何 adapter</td><td>99.0</td><td>100.0</td><td>98.2</td><td>95.8</td><td>98.3</td></tr>
+<tr><td>R5 ＋推理 adapter</td><td>99.6</td><td>100.0</td><td>98.8</td><td>95.8</td><td>98.6</td></tr>
+<tr><td>R7 ＋锚点（完整）</td><td>100.0</td><td>100.0</td><td>98.8</td><td>95.8</td><td>98.7</td></tr>
+</table>
+</div>
+<p class="caption">Table 4：逐组件消融，成功率单位为百分比；R2（2D 数据共训）为 97.4，R6（只加锚点）为 98.3。</p>
+<p><strong>消融的读法。</strong>3D 共训一项贡献 +2.1 pp（95.8→97.9），换 2D 数据只有 +1.6，说明起作用的是 3D 内容而非「多训了数据」。几何 adapter 主要抬 Long（93.0→95.8），推理 adapter 主要抬 Goal（98.2→99.4），与层级叙事一致；但 R5→R7 只有 0.1 pp。</p>
+<p><strong>这段数字不能怎么读。</strong>两个 suite 的 100.0 是天花板，模块差值被压扁；每任务 50 trials 下 0.4–0.8 pp 落在抽样噪声内，论文没给方差或种子数，「三个模块各自有效」只能算方向性证据。另外本文 backbone 是 2B，同表的 OpenVLA / \( \pi_0 \) 是 7B 级，参数量不对等，跨行只能看趋势。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 锚点 token 作为「隐式特权信息」的接口：把教师提示下的隐状态当蒸馏目标，不用生成文本，也不用第二个模型。② 分层落点的分工：低层感知对 3D 基座、高层推理对提示表征，比「全塞进输入」更接近真实瓶颈。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 18 层没有层号消融，也没说编码器深度，这个数字不可移植。② 「分层解耦有效」被共训增益盖住：+2.1 来自数据，+0.8 来自三个模块，且已触顶。③ 共训数据是自然图像加伪 3D 标签，视角与尺度跟桌面操控差得远。</p>
+</div>
+</div>
+<p><strong>没有 3D 标注时怎么退化。</strong>全程不需要人工 3D 标注：几何支靠 VGGT 这类前馈重建模型前向产特征，推理支靠 SAM2 + Depth Anything V2 + 位姿估计产伪标签。门槛不是「有没有标注」，而是「有没有可用的前馈 3D 基座」和「有没有带空间关系的问答数据」。两者都没有就退化成 R1（95.8），只留几何支是 R4（98.3）。论文没用单目深度估计替代 VGGT，这是最该先补的对照。</p>
+<p><strong>成本与正交性。</strong>训练算力 +50%、时长 1.5×（8×A100、batch 32）；部署只多两个 MLP，但<strong>论文没给延迟数字</strong>，单步开销得自己测。与 flow 头概念上正交（改输入条件，不动采样过程），实现上不正交——query-level 相加假设 head 直接聚合 action-query 隐状态（OFT 式），换 \( \pi_0 \) 那类带独立 action expert 的 flow 头时条件要从 prefix token 进，注入点必须重选，且本文只用 L1 回归验证过。与 ELAN4D 是时间维对空间维，可叠；与 SpatialVLA 的差别是「输入注入」对「训练期注入」。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先钉两个点。</b>同 backbone 复现 R1 与 R3，验收 95.8±0.5 与 97.9±0.5；对不上先查共训配比（1:1）与 VLM 损失权重 0.1，再查锚点是否真被当首 token 监督。</li>
+<li><b>层号自己扫。</b>把 18 换成浅/中/深三档，以 \( \mathcal{L}_{\text{geo}} \) 收敛值与 LIBERO-Long 验收；若 18 不是最优，「低层」结论只对这一个编码器成立。</li>
+<li><b>锚点位置做三组对照。</b>任务指令后、动作指令后、不加；验收看 Goal suite（加锚点只在这一维明显涨：98.2→99.4），同时记录锚点隐状态余弦方差，趋零即塌缩。</li>
+<li><b>蒸馏先做便宜那版。</b>先实现同权重 anchor 版，别一上来做特权信息 KL（论文报 98.1，且每 200 步才蒸一次仍难收敛）。</li>
+<li><b>补延迟并验证共训数据。</b>测加 adapter 后的单步耗时，超 5% 就折进相邻线性层；换域时采 200 条轨迹做「有/无 SR-CoT」A/B，差距小于 1 pp 就砍掉共训。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Jiaxin Shi, Xidong Zhang, Fucai Zhu, Zhe Li, Siyu Zhu, Weihao Yuan, "3DThinkVLA: Endowing Vision-Language-Action Models with Latent 3D Priors via 3D-Thinking-Guided Co-training", arXiv:2606.04436（2026-06 预印本，NeurIPS 2026 模板）。数字取自 Table 1（LIBERO）、Table 2（LIBERO-Plus）、Table 3（SimplerEnv）、Table 4（消融）、Table 5（真机）；方法公式取自第 3 节式 (1)–(7)，共训数据构成取自附录「Co-trained 3D Reasoning Data」。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四总览 · 动作头生成路径</a> · <a href="../elan4d/index.html">ELAN4D · 4D 未来动力学监督</a> · <a href="../corridorvla/index.html">CorridorVLA · 几何走廊约束</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

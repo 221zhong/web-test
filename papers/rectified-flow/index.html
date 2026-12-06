@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rectified Flow｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-7</div>
+<div class="eyebrow">Paper Deep Read · 流拉直：让 ODE 学会走直线，一次 Euler 就够</div>
+<h1>Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow</h1>
+<p>Xingchao Liu、Chengyue Gong、Qiang Liu（University of Texas at Austin）· arXiv 预印本（2022-09）｜<a href="https://arxiv.org/abs/2209.03003">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没改网络也没改损失形式，只改了「拿什么配对」：先用线性插值训一个因果流，再把流自己采出的起点终点当新数据重训一遍，路径就直了。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>把两个分布之间的传输写成一个 ODE，让轨迹尽量是直线：训练只是在 \((X_0,X_1)\) 上做一次最小二乘回归，推理退化成几步 Euler。CIFAR-10 上 1-reflow 一步 FID 378，2-reflow 一步 12.21，蒸馏后 4.85；VP ODE 一步 451。代价在训练侧：每轮 reflow 先生成四百万对样本再微调 30 万步，步数一多反而退化（全解 FID 2.58 → 3.96）。</p>
+<dl>
+<dt>最小可复用件</dt><dd>线性插值 \(X_t=tX_1+(1-t)X_0\)、回归目标 \(X_1-X_0\)，把上一轮流采样出的 \((Z_0,Z_1)\) 当新数据再训一次。无调度表、无辅助损失。</dd>
+<dt>主要风险</dt><dd>「reflow 不改边缘分布」只在 ODE 解准的前提下成立；只跑一两步时已破，误差还沿 reflow 累积。</dd>
+<dt>复现门槛</dt><dd>一次回归训练跑通 1-reflow；2-reflow 需额外采样集与一轮训练。论文未给硬件。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p>一句话：<strong>轨迹直不直，取决于耦合 \((X_0,X_1)\) 怎么配，与网络多大无关</strong>。rectified flow 用一次 \(L_2\) 回归把线性插值「因果化」，再用 reflow 反复改写耦合，把弯曲的流压成直线。</p>
+<p>做法：从任意耦合采样，回归沿 \(X_t=tX_1+(1-t)X_0\) 的速度 \(X_1-X_0\)；reflow 把上一轮 ODE 的 \((Z_0,Z_1)\) 当新数据重训。收益：边缘分布不变、凸传输代价不升、直度以 \(\mathcal{O}(1/K)\) 下降，少步即可用。代价：每轮 reflow 要离线生成四百万对样本再训 30 万步，步数多时反被误差累积拖累。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六格中主命中<strong>生成路径</strong>：不换条件编码、不改动作接口，只规定从噪声到动作块那条 ODE 轨迹的形状，并把「走几步」变成路径的推论。<strong>去噪步数</strong>是部分命中——步数下降是结果，它优化的是直度 \(S\)。</p>
+<div class="flowline"><span class="on">生成路径</span><span class="part">去噪步数</span><span>执行时域</span><span>条件与先验</span><span>动作接口</span><span>评测</span></div>
+<p>作为模块 B 的理论底座，它假设上游已有一个接受 \((z,t)\) 输出速度的网络（条件从这里并入），下游接受「分布不变、路径变直」。</p>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>速度场 \(v(z,t)\)，目标 \(X_1-X_0\)</td><td>每样本一条直线速度</td><td>Euler 步数 \(N\)，即 NFE</td><td>否，必须训练 \(v\)</td><td>完全因果：只看 \(z_t,t\)</td></tr>
+</table>
+</div>
+<p class="caption">表 1：环节定位的五个口径。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>连续时间生成模型的瓶颈在推理：采一个样本要反复调用昂贵的漂移网络。既有解法两类各有短板——SDE 转 ODE（概率流、DDIM）的轨迹仍然弯曲、速度不均，大步长误差集中在后半程；蒸馏把多步压成一步，却是在原轨迹上逼近，弯曲没被消除。</p>
+<p>论文换了变量：<strong>轨迹形状由端点耦合决定，那就直接改耦合。</strong>这可写成可证伪命题——若直线化真能降误差，则 reflow 后直度必须可测下降、\(N=1\) 误差必须随之下降、边缘分布不能被改坏。三条都有证据，第三条是定理。它没回答「为什么直就够了」：FID 只看分布，控制看误差累积。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<h3>4.1 输入、损失与闭式最优解</h3>
+<p>输入是两个分布的经验样本：\(\gamma_0\) 取标准高斯，\(\gamma_1\) 取数据（图像或动作块），配对默认独立，即 \((X_0,X_1)\sim\gamma_0\times\gamma_1\)。取 \(t\sim\mathcal{U}[0,1]\)，线性插值 \(X_t=tX_1+(1-t)X_0\)，回归目标就是这条直线的方向 \(X_1-X_0\)：</p>
+\[\min_{v}\int_0^1\mathbb{E}\left[\left\|(X_1-X_0)-v\big(X_t,t\big)\right\|^2\right]dt,\qquad X_t=tX_1+(1-t)X_0.\]
+<p>实践中把积分换成对 \(t\) 的采样，损失写成 \(\mathbb{E}\|X_1-X_0-v(tX_1+(1-t)X_0,\,t)\|^2\)，用任意随机优化器求解：没有对抗、没有似然、也没有噪声调度。这个目标对 \((X_0,X_1)\) 是<strong>时间对称</strong>的——交换两端并翻转 \(v\) 的符号得到等价问题，所以同一个 \(v\) 既能正向走 \(\gamma_0\to\gamma_1\)，也能反向解 \(\mathrm{d}\tilde X_t=-v(\tilde X_t,t)\,\mathrm{d}t\) 走回去。</p>
+<p>精确 minimizer 有闭式：</p>
+\[v^{X}(x,t)=\mathbb{E}\left[X_1-X_0\mid X_t=x\right],\]
+<p>即「所有经过 \((x,t)\) 的直线方向的平均」。这一行是全文支点：网络拟合的是条件期望，而条件期望恰好是让边缘分布保持不变的那个速度场。维度上没有约束，\(d\) 可以是图像像素数，也可以是动作块展平后的 \(H\cdot d_a\)。低维时甚至不必用神经网络，核回归 \(v^{X,h}(z,t)=\mathbb{E}\left[\frac{X_1-z}{1-t}\omega_h(X_t,z)\right]\) 就够，论文的 toy 实验取高斯核、邻域 \(m=100\)、带宽 \(h=1\)。</p>
+<p>注意 \(t\to1\) 时上式的 \(1/(1-t)\) 会放大误差，作者用“平滑函数逼近”解释为什么必须用有限容量的 \(v\) 而不是精确插值：精确插值会过拟合训练点，得不到新样本。</p>
+
+<h3>4.2 非交叉：为什么必须改写轨迹</h3>
+<p>线性插值本身不是流：\(\dot X_t=X_1-X_0\) 用到了终点 \(X_1\)，非因果，推理时拿不到。而任何解唯一的 ODE \(\mathrm{d}Z_t=v(Z_t,t)\,\mathrm{d}t\) 有一个硬性质——<strong>轨迹不能相交</strong>：若两条轨迹在某个 \((z,t)\) 以不同方向穿过同一点，解就不唯一了。线性插值的路径却经常相交。</p>
+<p>于是拟合 \(v^X\) 等于在交点处把轨迹重新接线：保持每个时刻、每个位置的流量不变，但把进入交点的粒子改派到另一条出线。流量不变则边缘分布不变；接线之后每条路径只属于一个粒子，于是流变因果、马尔可夫、确定。这也解释了为什么<b>把模型做大不能把流拉直</b>：弯曲是耦合的属性，不是拟合精度的函数。</p>
+<p><strong>边缘保持定理</strong>：若过程 \(\mathcal{X}\) 可整流（\(v^X\) 局部有界且 ODE 有唯一解），则 \(\mathrm{law}(Z_t)=\mathrm{law}(X_t)\) 对任意 \(t\in[0,1]\) 成立，因此 \((Z_0,Z_1)\) 仍是 \(\gamma_0,\gamma_1\) 的耦合；并且 \(\mathbb{E}[c(Z_1-Z_0)]\le\mathbb{E}[c(X_1-X_0)]\) 对所有凸 \(c\) 同时成立。边界条件要记清：唯一解是前提，\(v^X\) 不连续时定理不适用；若 \(X_0\mid X_1\) 没有条件密度，\(v^X\) 可能无定义，论文的补法是给 \(X_0\) 加独立高斯噪声 \(\xi\sim\mathcal{N}(0,\sigma^2I)\) 做平滑，代价是映射变成随机的 \(T(X_0+\xi)\)。</p>
+
+<h3>4.3 reflow：把耦合本身当成训练对象</h3>
+<img class="figure" src="figures/fig1-steps.jpg" alt="1-reflow 与 2-reflow 在 1、2、5、10、1000 步 Euler 下的生成与迁移结果对比">
+<p class="caption">Figure 1：自上而下四行依次为 1-reflow 生成、2-reflow 生成、人脸到猫迁移的两轮结果；列为初始化与 \(N=1,2,5,10,1000\) 步及一步蒸馏。1-reflow 一步只有模糊轮廓，2-reflow 一步已可辨认。</p>
+<p>记 \(\mathcal{Z}^{k+1}=\mathrm{rectifyflow}((Z_0^k,Z_1^k))\)，\((Z_0^0,Z_1^0)=(X_0,X_1)\)。实现只有三步：用第 \(k\) 轮的 \(v\) 从 \(\gamma_0\) 采样得到一批 \(Z_0\)，解 ODE 得到对应的 \(Z_1\)；把这批 \((Z_0,Z_1)\) 存成新数据集；用同一损失重训一个 \(v\)。新数据的配对不再独立，而是由上一轮 ODE 决定的确定性配对——<strong>能训练的从来不是路径，而是配对</strong>。离线开销约等于「样本对数 × 采样步数」次网络调用，这是图像上最贵的一步；动作维度低，同样对数便宜得多，但「生成一遍再训一遍」的流程本身没变。</p>
+<p>直度的定义是</p>
+\[S(\mathcal{Z})=\int_0^1\mathbb{E}\left[\left\|(Z_1-Z_0)-\dot Z_t\right\|^2\right]dt,\]
+<p>\(S=0\) 当且仅当 \(Z_t=tZ_1+(1-t)Z_0\)，即匀速直线；此时一步 Euler \(Z_1=Z_0+v(Z_0,0)\) 精确。反过来，要让一个 ODE 满足这个条件，\(v\) 必须解无粘 Burgers 方程 \(\partial_t v+(\partial_z v)v=0\)——这既是「直」在速度场层面的等价条件，也说明它没法靠换网络结构硬凑。另定义一个交叉度量</p>
+\[V\big((X_0,X_1)\big)=\int_0^1\mathbb{E}\left[\left\|X_1-X_0-\mathbb{E}[X_1-X_0\mid X_t]\right\|^2\right]dt,\]
+<p>它为零等价于线性插值路径互不相交，也就是耦合已是 \(\mathrm{rectify}\) 的不动点。两者一起给出收敛结论：</p>
+\[\sum_{k=0}^{K}\Big[S(\mathcal{Z}^{k+1})+V\big((Z_0^k,Z_1^k)\big)\Big]\le\mathbb{E}\big[\|X_1-X_0\|^2\big],\]
+<p>于是 \(\min_{k\le K}\big(S+V\big)=\mathcal{O}(1/K)\)。读这条定理要小心：它是「前 \(K\) 轮里的最小值」上界，不是每一轮都单调下降；实测里 3-reflow 的直度在训练前段还会先升后降（图 2 左）。另一点论文没强调但影响复现：生成新数据时的采样步数不必等于部署步数，可步数越少，新配对偏离真实耦合越远，reflow 学到的就是「粗解的自己」。论文明确不建议做太多次 reflow，\(k\) 增大时大 \(N\) 区间的 FID 反而变差。</p>
+
+<h3>4.4 一步误差由直度控制，蒸馏不是 reflow</h3>
+<p>一步 Euler 的终点是 \(\hat Z_1=Z_0+v(Z_0,0)\)。若轨迹严格直，这个式子精确；若 \(S\) 小，路径偏离直线的时间积分就小，一步与多步的差距被 \(S\) 压住。论文的论证是量纲式的（\(S=0\) 则精确，\(S\) 小则少步即可），<strong>没有给出带常数的显式误差界</strong>，引用时不该写成「误差不超过 \(c\sqrt{S}\)」。</p>
+<p>要分清误差的两个来源：一是路径弯，reflow 治这个；二是 \(v\) 本身估不准，reflow 会把后者当新目标学进去，治不了。所以「直度降了但一步还是不准」通常不是理论失效，而是第二步训练没收敛。</p>
+<p>蒸馏是另一件事，容易混。蒸馏学 \(\hat T(z_0)=z_0+v(z_0,0)\)，损失只取 \(t=0\) 那一项：\(\mathbb{E}\|(Z_1^k-Z_0^k)-v(Z_0^k,0)\|^2\)（\(k=1\) 时作者改用 LPIPS，经验上更好）。它<strong>忠实逼近已有的耦合</strong>，不改变 \((Z_0,Z_1)\)；reflow 则换成更便宜、更直的耦合。所以顺序是：先用 reflow 把耦合改好，最后用蒸馏把剩下几步压成一步。</p>
+
+<h3>4.5 与 diffusion / DDIM 的关系，以及失效条件</h3>
+<p>把插值换成 \(X_t=\alpha_tX_1+\beta_t\xi\)，同一个损失就能覆盖概率流 ODE 与 DDIM：差别只在 \((\alpha_t,\beta_t)\) 的选择。VP/sub-VP 取 \(\beta_t=\sqrt{1-\alpha_t^2}\) 或 \(1-\alpha_t^2\)，路径弯曲且 reflow 拉不直；rectified flow 取 \(\beta_t=1-\alpha_t\)，才同时得到直线与匀速。一句话：diffusion 的曲线是先验设计的副产物，不是必需。</p>
+<p>失效条件按严重程度排五条。① 网络拟合不到 \(v^X\) 时，边缘保持只剩近似，reflow 会把近似误差当信号学进去。② 大步长下离散误差直接破坏边缘，尾部模态最先被削平。③ \(t\to1\) 时速度目标依赖 \(1/(1-t)\)，数值上最不稳，而这一步恰是一步流唯一的一步。④ 高维图像上真正的单步能力仍要靠蒸馏，reflow 只是把蒸馏的起点变好。⑤ 目标分布多模态、两模态之间是低密度区时，直线路径会穿过低密度区：边缘分布正确而中途样本不真实，图像上是模糊，动作上可能撞。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>设置：CIFAR-10 无条件生成，\(32\times32\)，DDPM++ U-Net 表示 \(v\)，与 (sub-)VP ODE 同架构同预算；\(N\) 即 NFE，另用 RK45 全解作多步参照。</p>
+<div class="wide">
+<table>
+<tr><th>模型</th><th>一步 FID（N=1）</th><th>一步+蒸馏</th><th>全解 NFE</th><th>全解 FID</th><th>全解 Recall</th></tr>
+<tr><td>1-Rectified Flow</td><td>378</td><td>6.18</td><td>127</td><td><b>2.58</b></td><td><b>0.57</b></td></tr>
+<tr><td>2-Rectified Flow</td><td>12.21</td><td><b>4.85</b></td><td>110</td><td>3.36</td><td>0.54</td></tr>
+<tr><td>3-Rectified Flow</td><td>8.15</td><td>5.21</td><td>104</td><td>3.96</td><td>0.53</td></tr>
+<tr><td>VP ODE</td><td>451</td><td>16.23</td><td>140</td><td>3.93</td><td>0.51</td></tr>
+<tr><td>sub-VP ODE</td><td>451</td><td>14.32</td><td>146</td><td>3.16</td><td>0.55</td></tr>
+</table>
+</div>
+<p class="caption">表 2：CIFAR-10 无条件生成，FID 越低越好，NFE 为网络调用次数。</p>
+<p><strong>读法。</strong>收益集中在少步：1-reflow 一步 378 不可用，2-reflow 一步 12.21、蒸馏 4.85；全解区间方向相反，1-reflow 2.58 最好，3-reflow 退化到 3.96，正是误差累积的代价。12.21 是裸模型，4.85 才与既有一步方法同口径。</p><img class="figure" src="figures/fig2-straightness.png" alt="CIFAR-10 上直度随训练迭代与 reflow 的变化，以及 1-reflow 与 2-reflow 的像素轨迹">
+<p class="caption">Figure 2：左为直度随训练迭代的变化，两条红色虚线是 reflow 时刻，数值越低越直；右为同一随机种子下若干像素坐标随 \(t\) 的轨迹，1-reflow 弯曲，2-reflow 接近直线。</p>
+<p><strong>这段数字不能怎么读。</strong>全是图像 FID 与 recall，与 VLA 无关，只作机制证据。本文<strong>没有 ImageNet 结果</strong>，高分辨率只在 LSUN、CelebA-HQ、AFHQ 上定性展示。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 目标函数就一行：动作块归一化后当 \(X_1\)、噪声当 \(X_0\)，回归 \(a_1-a_0\)；不用选调度，也不用在三种参数化间挑。② reflow 的数据是自产的。③ 验收集上算 \(S\)，可判断离「一步可用」还差多远。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 直度不等于控制精度：FID 只看分布，动作看累积误差与闭环稳定性。② 边缘保持依赖 ODE 解准，而 VLA 只跑一两步，离散误差直接改边缘。③ 动作块强多模态时，直线平均会把「左绕/右绕」变成「直冲」：图上是模糊，动作上是撞。</p>
+</div>
+</div>
+<p><strong>与同模块工作的关系。</strong>两段式（先采样、再重训）是 reflow 的主要负担，后续方法各砍一步：SnapFlow 把「重新生成数据集」并进训练；MeanFlow 用平均速度恒等式回归平均位移；Shortcut Models 把步长当条件输入。</p>
+<p><strong>延迟与闭环风险。</strong>NFE 从约一百降到一，但动作头只占单步推理一小部分，省下的绝对时间有限；换更大的 VLM 往往更划算。一步流没有纠错机会，reflow 又把这偏差写进耦合，闭环里是系统性偏移而非噪声。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先做无调度回归基线。</b>动作块归一化后当 \(X_1\)，\(X_0\sim\mathcal{N}(0,I)\)，只训 \(\|(a_1-a_0)-v(a_t,t)\|^2\)；验收：\(N=1\) 与 \(N=10\) 的末端误差比 \(\le 2\)。</li>
+<li><b>把 \(S\) 当筛选指标。</b>算 \(S\) 与 \(N=1\) 误差的秩相关；小于 \(0.5\) 说明直度不是瓶颈。</li>
+<li><b>reflow 只做一轮。</b>采样量不少于训练集五倍；\(N=1\) 降三成、\(N=10\) 不升才算过。</li>
+<li><b>做模态检查。</b>按「左绕/右绕」聚类动作块，看一步输出是否落在两簇中点；若是，改条件 reflow 或放弃一步。</li>
+<li><b>闭环 A/B 才上线。</b>\(N=1\) 与 \(N=5\) 成功率差大于 2 个百分点就不上一步。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Xingchao Liu, Chengyue Gong, Qiang Liu, "Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow", arXiv:2209.03003（2022-09 预印本）。数字取自 CIFAR-10 结果表（DDPM++ 架构，一步与 RK45 全解两栏）及 §5.2 正文；方法与直度定义取自 §2.1–§2.2，边缘保持、凸代价不升、\(\mathcal{O}(1/K)\) 分别取自 §3.1、§3.2、§3.3；四百万对样本、30 万步微调与 LPIPS 蒸馏取自附录 A。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">返回专题四 · 动作头生成路径</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏一步流</a> · <a href="../shortcut-models/index.html">Shortcut Models · 步长条件化</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

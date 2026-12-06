@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PACE｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-4</div>
+<div class="eyebrow">Paper Deep Read · 执行时域：切在预测轨迹自己减速的地方</div>
+<h1>PACE: Phase-Aware Chunk Execution for Robot Policies with Action Chunking</h1>
+<p>Junnan Nie、Jiayi Li、Chenghao Liu、Junyi Lao、Jiachen Zhang、Tianle Zhang、Songfang Huang（北京大学 / 京东探索研究院）· arXiv 预印本（2026-06，NeurIPS 2026 模板）｜<a href="https://arxiv.org/abs/2606.00537">arXiv</a> · <a href="https://niejunnan25.github.io/pace-project/">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没有「相位」这个变量：只有一个在预测速度剖面里找凹坑的检测器。够深就切在那儿，不够深就执行满 50 步。所谓相位感知，是这条几何规则带来的副产品。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>PACE 把执行时域搬到解码后的动作块上：平滑速度剖面里第一个落差够大的低速谷就是切点，找不到就退回全长。50 个 RoboTwin2.0 任务上 \(\pi_{0.5}\) 从最强固定 \(H{=}25\) 的 57.8% 提到 64.2%，比 AAC、AutoHorizon 各高 5.1 / 5.2 点；平均 \(H\) 为 24.3，与 \(H{=}25\) 几乎相同——收益来自切点位置，不是查询更密。</p>
+<dl>
+<dt>最小可复用件</dt><dd>谷深对比分 \(\Delta_i^b(r)=\min\{m_i^b(r)-\tilde v_{i,1}^b,\; m_i^b(r)-\tilde v_{i,r}^b\}\)，加 SG 平滑 \((11,3)\)、最小谷距 10 步、双臂取最早、5 分位阈值。不到 30 行，不碰策略。</dd>
+<dt>主要风险</dt><dd>论文没有「相位」这个变量，谷只是代理。持续接触但不减速的段（推、擦、压）找不到合格谷，正好退回 \(H_{\max}{=}50\)，在最需要反馈处开环最长；双臂取最早还会让另一条臂的运输谷切掉本条臂的抓取。</dd>
+<dt>复现门槛</dt><dd>零训练。要能读到关节命令块与固定控制频率（50 Hz），每任务 50 条示范标定阈值；池化成共享阈值只掉 1.8 点。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>PACE 不改策略、不训练，把「执行几个动作」变成预测块自身的函数——取第一个够深的低速谷，执行到那里就重规划，没有就执行满 50 步。</p>
+<p><strong>做了什么：</strong>关节命令差分算速度，SG 平滑后找局部极小，用「前高后深」的落差比过阈值，双臂取最早。<strong>换来：</strong>RoboTwin2.0 50 任务 64.2%，真机成功率 50.7%→70.4%，相位对齐精度 79.7%。<strong>代价：</strong>每任务要标定阈值，平均时域与 \(H{=}25\) 相同，接触不减速的段会失明。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六格里主命中<strong>执行时域</strong>，部分命中<strong>条件与先验</strong>——这个条件不是相位标签，而是速度剖面的形状。它落在生成路径之后：策略已吐出完整块，PACE 只决定切多长，不改动作接口、不动评测。上游假设是块里有可信关节轨迹；下游假设是位置命令加固定控制频率，换速度或力矩接口时剖面要重定义。</p>
+<div class="flowline"><span>生成路径</span><span>去噪步数</span><span class="on">执行时域</span><span class="part">条件与先验</span><span>动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>环节</th><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>候选切点</td><td>预测块关节速度剖面的低速谷，SG 窗 11 / 阶 3</td><td>一个 action chunk（\(L{=}50\)）</td><td>每 query 扫 \(O(B\cdot L)\)，0.0566 ms</td><td>免训练，无学习模块</td><td>因果，只用当次预测块</td></tr>
+<tr><td>接受阈值 \(\delta_{\mathcal T}\)</td><td>训练示范分割段落差的 5 分位</td><td>每任务一个标量</td><td>50 条示范，离线一次</td><td>免训练，需示范数据</td><td>离线</td></tr>
+</table>
+</div>
+<p class="caption">表 1：两个环节的信号与代价；阈值是唯一随任务变化的量。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>执行时域 \(H\) 不是策略的一部分：策略给出预测长度 \(L\)，执行多少是自己的选择，而成功率对 \(H\) 非单调。三条 RoboTwin2.0 任务上把 \(H\) 从 1 扫到 50：Click Bell 在 \(H\approx6\) 出峰，\(H\approx25\) 掉近 40 点，\(H\approx35\) 又反弹出第二峰，三条曲线峰位互不重合。到具体任务，Stack Bowls Two 的最优是 \(H{=}8\)，Dump Bin Bigbin 是 \(H{=}37\)。单一常数不是稳妥默认，按任务离线搜最优 \(H\) 既不迁移也无法在真机做。</p>
+<p>已有的两条自适应路线问的都是「模型有多确信」：AAC 采 20 条候选块算前缀动作熵并加最小位移约束，AutoHorizon 用 action-token 自注意力当预测极限的代理。PACE 换了个问题——<strong>这条轨迹自己在哪里换段</strong>。假设可证伪：模仿学习策略会把专家的分段结构（加速—减速—驻留—再加速）留在预测块里，于是速度谷 ≈ 相位边界。附录给了检验（79.7% 的切点在标注相位转换 \(\pm5\) 步内）与失效场合：过渡不减速，谷就消失。</p>
+<img class="figure" src="figures/fig1-overview.png" alt="左：三条任务的固定时域扫描曲线；中：PACE 从预测块中选执行前缀；右：仿真与真机成功率；下：一次 rollout 中六个阶段的执行窗长度">
+<p class="caption">Figure 1：左上三条任务的固定时域扫描，峰位互不重合；右上为 50 任务平均与真机平均成功率；下方是同一次 rollout 中执行窗随接近、对位、抓取、搬运、放置逐段收缩再放开（35→26→24→19→10→16）。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<h3>4.1 输入与「相位」到底是什么</h3>
+<p>第 \(i\) 次查询时策略给出 \(\mathbf{A}_i=\pi_\theta(o_{\tau_i},\ell)\in\mathbb{R}^{L\times d_a}\)，PACE 输出</p>
+\[ h_i=g(\mathbf{A}_i),\qquad g:\mathbb{R}^{L\times d_a}\to\{1,\ldots,L\}, \]
+<p>\(g\) 是确定性、无参数的规则函数，\(L{=}50\)、\(f_s{=}50\) Hz。输入只有这一块动作：没有图像、没有本体速度、没有夹爪开合，也不读注意力。<strong>论文里不存在相位分类器、相位标签、状态机，也没有跨块记忆</strong>；「相位」只以「预测速度在某处明显掉下去」的形式出现。夹爪命令被排除在剖面外，抓取与释放只能靠手臂前后的减速间接体现——它不做分类，只做切点检测。</p>
+
+<h3>4.2 速度剖面：为什么要平滑</h3>
+<p>对每个可控臂组 \(b\)，关节命令 \(q^b_{i,j}\in\mathbb{R}^{d_q}\) 差分成速度</p>
+\[ v^b_{i,j}=f_s\,\bigl\|q^b_{i,j+1}-q^b_{i,j}\bigr\|_2,\qquad j=1,\ldots,L-1, \]
+<p>再做 Savitzky–Golay 平滑 \(\tilde{\mathbf v}^b_i=\mathcal S(\mathbf v^b_i)\)（窗 11、3 阶）。平滑是必要条件：原始剖面的抖动会造假谷、触发过度重规划。消融里原始剖面只有 60.4%、平均时域 16.7 步，平滑后 64.2%、24.3 步。默认关节空间：与动作空间一致，不必每 query 做正运动学。</p>
+
+<h3>4.3 谷的接受：一个落差比加一个分位数</h3>
+<p>谷只有「前面明显更快」时才有信息量。设 \(\mathcal V^b_i\) 为满足最小间距 \(d_{\min}{=}10\) 步的局部极小，对候选 \(r\) 取前置峰值 \(m^b_i(r)=\max_{1\le j\le r}\tilde v^b_{i,j}\) 与落差</p>
+\[ \Delta^b_i(r)=\min\bigl\{m^b_i(r)-\tilde v^b_{i,1},\; m^b_i(r)-\tilde v^b_{i,r}\bigr\}, \]
+<p>两项分别要求「进谷前升得够高」与「从峰到谷落得够深」，比只卡绝对速度多一层：平坦慢速段被排除，不会在本来就慢的轨迹上到处切。接受条件是 \(\Delta^b_i(r)\ge\delta_{\mathcal T}\)，阈值取该任务 50 条训练示范按同一规则切段后落差分布的 5 分位——随任务速度尺度自动缩放，也是全文唯一随任务变化的量。双臂把各自通过的谷并起来取最早：</p>
+\[ h_i=\begin{cases}\min\mathcal R_i, & \mathcal R_i\ne\varnothing,\\ H_{\max}, & \mathcal R_i=\varnothing,\end{cases}\qquad H_{\max}=50. \]
+<p>取最早不取最深，是为了在跨过边界<em>之前</em>重规划；代价是只要一条臂进入过渡，另一条臂的连续动作也被截断。间距 5/10 步、分位 0/5/10 的成功率都在 63.0–64.3，分位 25 才掉到 62.0——少切比多切更伤。</p>
+
+<h3>4.4 \(H\) 的形态：分段常数，不做平滑</h3>
+<p>PACE 不给每个相位绑一个 \(H\)，也不是 \(H\) 的连续函数：每次 query 独立算一个整数，仿真里在 14–37 之间跳，真机上 27→30→31→7→43。跨块之间<strong>没有插值、没有重叠混合、没有最短驻留</strong>，丢掉的后缀直接扔。动作之所以还连续，靠的不是时域平滑而是切点位置——谷处速度接近零，换块引入的位置误差本来就小。这等于用切点挑时刻替代用混合修轨迹，与 ACT 的 temporal ensembling 可叠加，论文没做。本页判断：该设计在减速型过渡成立，高速段被误切时会真的跳，而 PACE 不检测这一点。</p>
+
+<h3>4.5 训练侧为零，推理侧多一次扫描</h3>
+<p>训练完全不变；离线只标定阈值，不用 rollout、不用成功标签、不搜固定时域。在线是每 query 一次 \(O(B\cdot L)\) 的平滑与极值检测，GR00T N1.7 上 0.0566±0.0046 ms，约占一次前向（127.55–130.06 ms）的 0.044%。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>主实验：\(\pi_{0.5}\)，RoboTwin2.0 全部 50 个任务，demo_clean，每任务 50 条示范微调一个 checkpoint，\(L{=}50\)；每任务 900 episodes（3 seeds × 3 批 × 100），成功率等权平均，各方法共用同一 checkpoint。跨策略用 GR00T N1.7 在 LIBERO 四个 suite 40 个任务上（16 步笛卡尔增量块）。真机为 RoboChallenge 两任务各 30 trials 加 Franka 单任务 100 trials。</p>
+<div class="wide">
+<table>
+<tr><th>执行策略（\(\pi_{0.5}\)，50 任务）</th><th>平均成功率</th></tr>
+<tr><td>固定 \(H{=}5\)</td><td>48.8</td></tr>
+<tr><td>固定 \(H{=}25\)</td><td>57.8</td></tr>
+<tr><td>固定 \(H{=}50\)（全长）</td><td>53.4</td></tr>
+<tr><td>AutoHorizon</td><td>59.0</td></tr>
+<tr><td>AAC</td><td>59.1</td></tr>
+<tr><td><b>PACE</b></td><td><b>64.2</b></td></tr>
+</table>
+</div>
+<p class="caption">表 2：RoboTwin2.0 全 50 任务平均成功率（%），每格 900 episodes。</p>
+<p><strong>关键对照是「平均时域相同」那一组。</strong>把 PACE 在每任务的平均时域四舍五入成常数再跑：Place A2B Right 上 PACE 平均 23.8 步、54.6%，固定 \(H{=}24\) 只有 44.0%；六个代表任务 PACE 全部更高（+1.6 到 +10.6）。这组排除了「查询更密」：同样的平均频率，切在谷上比固定格点好。LIBERO 上 95.33% 对最强固定 \(H{=}16\) 的 94.47%（+0.87，CI [+0.10, +1.70]），对 AutoHorizon 的 94.92% 高 0.42。真机上对全长执行，成功率 50.7%→70.4%、任务分 60.7→77.7；Franka 单任务 88% 与固定 \(H{=}5\) 的 87% 持平，每成功 episode 的查询数从 36.22 降到 5.57。</p>
+<div class="wide">
+<table>
+<tr><th>Franka 单任务</th><th>成功率</th><th>固定 \(H\) / PACE 平均 \(H\)</th><th>每成功 episode 查询数</th></tr>
+<tr><td>固定 \(H{=}5\)</td><td>87%</td><td>5</td><td>36.22</td></tr>
+<tr><td>固定 \(H{=}25\)</td><td>82%</td><td>25</td><td>6.36</td></tr>
+<tr><td>固定 \(H{=}50\)</td><td>72%</td><td>50</td><td>3.14</td></tr>
+<tr><td><b>PACE</b></td><td><b>88%</b></td><td>28.64</td><td>5.57</td></tr>
+</table>
+</div>
+<p class="caption">表 3：100 trials，查询数只在各策略成功的 episode 上平均。</p>
+<p><strong>这段数字不能怎么读。</strong>64.2 是 50 任务等权平均，骰子面很宽（AAC 在 Pick Bottles 上还以 48.9 反超 48.2）；真机每任务 30 或 100 trials，单个任务 ±20 点不能当效应量；LIBERO 的 +0.87 置信下界只有 0.10，跨策略只能说「不劣且略优」。</p>
+<img class="figure" src="figures/fig2-framework.png" alt="PACE 框架：状态指令图像进策略得到预测块，速度剖面平滑后检测谷，输出执行前缀">
+<p class="caption">Figure 2：观测与指令进策略得到长度 \(L\) 的预测块；块内关节速度经平滑后在谷处切开，输出执行前缀 \(h\)，其余丢弃，机器人执行后重新观测并再查询。</p>
+<img class="figure" src="figures/fig4-sweep.png" alt="六个任务的固定时域扫描曲线与 PACE 所在点">
+<p class="caption">Figure 3：六个代表任务的固定时域扫描（绿线）与 PACE 在其平均时域上的成功率（红星）；各任务高成功区的宽度与位置差别很大。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 谷检测器只吃一块关节轨迹，可作为任何 chunk 策略的插件。② 「落差比分位数」标定法：阈值随任务速度尺度缩放，比手调绝对阈值稳，池化成共享阈值仍保住 +4.64 点。③ 匹配时域对照把「时域长度」与「切点位置」拆开，这类实验最该抄。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 桌面操控接触期常常不减速：按压、擦拭、拧、持续推，速度平台一直很高，谷检测在这些段最不可靠，而它们最需要反馈。② 双臂取最早把两条臂当成同一相位，一条臂的对位会被另一条臂的运输谷打断。③ 剖面来自预测命令而非实测状态，预测出的慢段可能是幻觉。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>选择器可忽略，代价全在查询次数：LIBERO 上每成功 episode 从 9.69 次涨到 10.53 次，总推理时间 +8.66%。更值得警惕的是失效不可观测：不输出置信度，切错也不报错，只能从任务失败倒推。论文自己的失败案例（put_pen_into_pencil_case）画出边界——它已把 \(H\) 压到 7 和 6、块也刷新了，但底层策略始终没把笔盒完全打开，这类失败换任何时域都救不了。</p>
+<p><strong>最小改造。</strong>单臂任务先做三件事：SG(11,3) 平滑、最小间距 10、共享阈值。若只能改一行，把固定 \(H\) 换成分段常数、并在接触前强制插一次查询，也比全长开环强。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先证明非单调。</b>每任务扫 \(H{=}1\ldots50\)、每点 ≥100 episodes。曲线单调或平台很宽就直接用固定 \(H\)：PACE 的收益全来自「最优 \(H\) 因任务而异」。</li>
+<li><b>标定阈值并打印接受率。</b>取 50 条示范按同一平滑与间距切段，取落差 5 分位。验收：平均时域落在 20–30 步（论文 24.3），接受率不是 0 也不是 1。</li>
+<li><b>把 \(h_i\) 序列打出来看。</b>逐 query 记录 \(h_i\) 与触发它的谷位置。\(h_i\) 应在同一 episode 内确有变化；连续 5 次落到 \(H_{\max}\) 说明谷检测失效，该换信号。</li>
+<li><b>加接触保护再比一次。</b>用夹爪闭合或力矩超阈作接触标志，接触期把 \(H\) 上限压到 5–10，与纯 PACE 做 A/B；预期收益最大的是插入与放置类。</li>
+<li><b>双臂改成「接触臂优先」。</b>现在取最早会让非操作臂的运输谷压掉抓取；验收：抓取阶段 \(h_i\) 不低于 10。</li>
+<li><b>算查询预算账。</b>每成功 episode 的查询数与全长执行比，超过 +20% 就要重新评估。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Junnan Nie, Jiayi Li, Chenghao Liu, Junyi Lao, Jiachen Zhang, Tianle Zhang, Songfang Huang, "PACE: Phase-Aware Chunk Execution for Robot Policies with Action Chunking", arXiv:2606.00537（2026-06 预印本，NeurIPS 2026 模板）。数字取自第 4 节 RoboTwin2.0 主表与消融、4.4 节固定时域扫描与匹配时域表、第 5 节真机表与 Franka 查询数表、附录 A.1 默认配置、A.3 阈值标定、C.3 谷选择敏感性、D.3 相位对齐、B.2 LIBERO 开销；方法公式取自第 3.2–3.3 节与算法 1。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">返回专题四</a> · <a href="../autohorizon/index.html">AutoHorizon · 用注意力估计时域</a> · <a href="../chunktrust/index.html">ChunkTrust · 动作专家证据</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

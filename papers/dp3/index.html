@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DP3｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-17</div>
+<div class="eyebrow">Paper Deep Read · 3D 表征：把观测搬进动作所在的那个空间</div>
+<h1>3D Diffusion Policy: Generalizable Visuomotor Policy Learning via Simple 3D Representations</h1>
+<p>Yanjie Ze、Gu Zhang、Kangning Zhang、Chenyuan Hu、Muhan Wang、Huazhe Xu（上海期智研究院 / 上海交通大学 / 清华大学交叉信息研究院 / 上海 AI Lab）· RSS 2024｜<a href="https://arxiv.org/abs/2403.03954">arXiv:2403.03954</a> · <a href="https://3d-diffusion-policy.github.io">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没动扩散头，动的是喂给扩散头的条件：单视角深度变成 512 点无色点云，压到 64 维，再拼 64 维本体位姿。这一步换掉，同样 10 条演示下平均成功率从 78.3 掉到 40.7。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>DP3 是专题四里唯一不追求更快采样的基线：完整保留多步扩散（训练 100 步、DDIM 推理 10 步），力气全花在条件上。单视角深度反投影成点云，裁剪、FPS 采 512 点、去色，三层 MLP 压成 64 维，再拼 64 维本体位姿。同批 6 个任务、同样 10 条演示，只换表征：点云 78.3，图像 40.7，深度 32.0。这是「3D 省样本」最干净的一组对照。</p>
+<dl>
+<dt>最小可复用件</dt><dd><code>DP3 Encoder</code>：三次 Linear+LayerNorm+ReLU（3→64→128→256），沿点维 max pool，再投影到 64 维。配 FPS 与包围盒裁剪，不到二十行 PyTorch，可直接当 VLA 的 3D 前端。</dd>
+<dt>主要风险</dt><dd>增益绑在「固定相机 + 固定裁剪框 + 单任务」上：换视角要手工变换点云并重调裁剪框；无语言、无预训练；72 个任务就是 72 个从零训的策略。</dd>
+<dt>复现门槛</dt><dd>单卡即可，每任务 10 条演示就够。真正门槛是内外参与裁剪框，论文只给流程不给数值。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p>判定：只有 10 条演示时，2D 策略缺的不是容量，而是把像素反推成三维几何那一步；观测换成度量点云，这一步就不必学了。<strong>做了什么</strong>——反投影、裁剪、FPS、去色，小编码器压成 64 维，条件化卷积扩散头。<strong>换来什么</strong>——72 个仿真任务平均 74.4 对 59.8（+24.2% 相对），其中 67 个只用 10 条演示；4 个真机任务 85.0%。<strong>代价</strong>——不是 VLA：无语言、无预训练、每任务一个策略，10 步 DDIM 一步没省。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个格里只主命中<strong>条件与先验</strong>一格：没碰生成路径（仍是 DDIM 加卷积 UNet），也没碰去噪步数（10 步，比后来的加速工作还多）。<strong>动作接口</strong>与<strong>评测</strong>只部分涉及——动作是本体原生控制向量，维度随硬件（Allegro 22 维、夹爪 7 维、Bi-DexHands 最高 52 维）；评测是 72 个仿真任务加 4 个真机任务。</p>
+<div class="flowline"><span>生成路径</span><span>去噪步数</span><span>执行时域</span><span class="on">条件与先验</span><span class="part">动作接口</span><span class="part">评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>深度 → 无色点云 + 本体位姿</td><td>512 点/帧 → 64 维</td><td>训练 100 / 推理 10 步</td><td>否，逐任务训</td><td>因果，2 帧</td></tr>
+</table>
+</div>
+<p>它填的格子是「用什么条件生成动作」。上游假设很硬：单视角、固定相机、已知内外参、有可裁剪工作区；下游假设很软：动作头只吃一个 128 维向量。一破，第 6 节的局限就全出现。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>出发点不是「扩散头不好」，而是「数据太贵」：Diffusion Policy 真机上每任务要 100 到 200 条演示，采集跨好几天；在线学习能省标注，但要自动重置与人监护。诊断是：操作发生在三维空间，策略却只看二维像素。少样本下 2D 策略只能拟合训练分布内的外观—动作相关，目标挪出见过的像素位置就没有可依据的量。点云把观测直接放进动作所在的空间——末端往哪走是三维位移，观测里也已是三维坐标，映射被简化成近乎恒等的一步。</p>
+<img class="figure" src="figures/fig2-reach.png" alt="MetaWorld Reach 任务上四种方法在三维空间中的成功到达点分布">
+<p class="caption">Figure 3：MetaWorld Reach 用 5 条演示训练、1000 次评测后的成功到达点（蓝点），红点为 5 个训练点；从左到右依次为 BC-RNN、IBC、Diffusion Policy、DP3。</p>
+<p>这个动机被做成了可证伪的对照：同批任务、同演示数、同动作头，只把观测从图像换成点云，成功率应大幅上升。</p>
+<p><strong>但增益不来自「有没有深度」</strong>：RGB-D 34.7、纯深度 32.0、体素 32.3，三者都带三维信息却都没吃到红利。真正起作用的是度量坐标 + 无序点集 + 裁剪后局部工作区这个组合。这也决定了它能否搬进 VLA——给视觉编码器多塞一路深度，买不到这个效果。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-framework.png" alt="DP3 框架总图：端到端训练、闭环评测、点云到紧凑表征的感知链、以该表征为条件的扩散决策头">
+<p class="caption">Figure 2：(a) 端到端训练与 (b) 闭环评测的整体回路；下半部分左侧把单视角点云裁剪后经 FPS 采样成无色点云，再经 MLP、max pool 与投影压成紧凑表征；右侧扩散头以该表征加本体位姿为条件，从噪声 \(a^{K}\) 逐步去噪到动作 \(a^{0}\)。</p>
+
+<h3>4.1 输入与条件：从深度图到 64 维向量</h3>
+<p>仿真与真机同一套流程：单相机给 \(84\times84\) 深度图，用内外参反投影成点云，再按包围盒裁掉桌面、地面这类冗余点。裁剪不是可选项——去掉它，6 任务平均从 78.3 掉到 45.3，是全表最大跌幅。</p>
+<p>裁剪后做最远点采样（FPS）。选 FPS 而非均匀采样，是为了让点铺开覆盖三维空间、降低采样随机性。经验值是 512 或 1024 点对所有任务都够；消融里两者差异落在种子噪声内，所以默认取小的。</p>
+<p>关键一步是<strong>不用颜色</strong>。只留 \(xyz\)，外观泛化成了表征的自带属性，不必靠数据增强——而增强在少样本下会拖慢收敛。代价是颜色成为线索时（如按颜色挑方块）它是负资产；杂乱场景实验里彩色点云在训练色上相当、换色就崩。</p>
+<p>本体位姿 \(q\) 走另一条支路：Linear 到 64、ReLU、再 Linear 到 64。两路拼成 128 维条件：</p>
+\[ c=\left[\,g_{\text{pcd}}(P)\ \Vert\ g_{\text{pose}}(q)\,\right]\in\mathbb{R}^{128},\qquad g_{\text{pcd}}(P)\in\mathbb{R}^{64} \]
+
+<h3>4.2 关键机制：刻意做小的编码器 + 条件扩散</h3>
+<p>编码器只有三层 MLP 加一次池化加一个投影头：</p>
+\[ v=\mathrm{Proj}\!\left(\max_{n=1\ldots N}\ \mathrm{MLP}(p_n)\right),\qquad \mathrm{MLP}:3\to64\to128\to256 \]
+<p>每层 Linear 后接 LayerNorm 与 ReLU，沿点维 max pool 做置换不变聚合。整个场景只有一个 64 维向量，不是每点一个 token。</p>
+<p>「小」是结论不是妥协。换用常用编码器：PointNet 15.7、PointNet++ 2.2、PointNeXt 2.3、Point Transformer 1.0，预训练版也只有 6.8 与 8.8，全远低于 78.3。逐步改造 PointNet 后发现罪魁是 T-Net 与 BatchNorm：去掉这两样升到 72.3。固定相机下 T-Net 多余，而 BatchNorm 在少样本、跨任务统计差异大时会失稳。复现时先怀疑归一化层，再怀疑容量。</p>
+<p>决策侧是标准条件去噪扩散。从 \(a^{K}\) 出发做 \(K\) 步反向：</p>
+\[ a^{k-1}=\alpha_k\left(a^{k}-\gamma_k\,\epsilon_\theta(a^{k},k,v,q)\right)+\sigma_k\,\mathcal{N}(0,\mathbf{I}) \]
+<p>训练目标是回归被加入的噪声：</p>
+\[ \mathcal{L}=\mathrm{MSE}\!\left(\epsilon^{k},\ \epsilon_\theta(\bar\alpha_k a^{0}+\bar\beta_k\epsilon^{k},\,k,\,v,\,q)\right) \]
+<p>动作不是统一接口，而是各环境原生控制向量：MetaWorld 4 维、Adroit 28 维、Allegro 22 维、Bi-DexHands 最高 52 维，各维独立归一化到 \([-1,1]\)（DDIM 会裁剪预测）。这既解释了它为何能跑 52 维手部控制，也解释了它为何不能直接移植到别的本体。</p>
+
+<h3>4.3 训练与推理的差异：100 步对 10 步，以及一处口径冲突</h3>
+<p>训练 100 个扩散步，推理 10 步 DDIM；调度器不换 DPM-solver++——消融里换过去，6 任务平均从 78.3 崩到 48.3，低维任务几乎全灭。</p>
+<p>实现上用<strong>样本预测</strong>（直接回归 \(a^{0}\)）而非噪声预测：高维动作上噪声预测不稳，样本预测收敛更快；去掉它平均从 78.3 掉到 67.0。<strong>这里有一处口径冲突</strong>：正文 Eq.2 写的是 \(\epsilon\)-预测的 MSE，与「用样本预测」的实现不一致；以第 3.3 节文字与第 VII 表消融为准，公式是旧稿遗留。</p>
+<p>动作块 \(H=4\)、观测窗 \(N_{\text{obs}}=2\)、执行 \(N_{\text{act}}=3\)。时域刻意做短：对比 Diffusion Policy 原配的 \(H=16,N_{\text{act}}=8\)，两者打平（78.3 对 78.2），但真机上人会干预，短块才能立刻改向。训练 3000 epoch（MetaWorld 1000），batch 128，实际约 500 epoch 收敛。</p>
+
+<h3>4.4 什么情况下不成立</h3>
+<p><strong>视角</strong>：泛化要手工变换点云、重调裁剪空间，本质是把新机位对齐回训练坐标系；小幅可以，大幅换机位不行，裁剪框是最脆的一环。<strong>遮挡</strong>：单相机，机械手挡住目标就看不见，没有补全。<strong>语义</strong>：它不知道「杯子」是什么，只知道那片点云的位置；跨实例泛化靠几何相似，形状差异大就没有依据。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>仿真 72 个任务、7 个域，其中 67 个每任务只用 10 条演示，DexArt 与 HORA 用 100 条。3 个种子，每 200 epoch 评 20 回合，取最高 5 次均值。真机 4 个任务、2 种本体，单台 RealSense L515，每任务 40 条遥操作演示、10 次试验。</p>
+<div class="wide">
+<table>
+<tr><th>6 任务平均（10 条演示）</th><th>成功率 %</th><th>编码器替换</th><th>成功率 %</th></tr>
+<tr><td><b>点云 + DP3 Encoder</b></td><td><b>78.3</b></td><td><b>DP3 Encoder</b></td><td><b>78.3</b></td></tr>
+<tr><td>Oracle 状态</td><td>76.8</td><td>PointNet</td><td>15.7</td></tr>
+<tr><td>图像</td><td>40.7</td><td>PointNeXt（预训练）</td><td>8.8</td></tr>
+<tr><td>RGB-D</td><td>34.7</td><td>PointNet++（预训练）</td><td>6.8</td></tr>
+<tr><td>体素</td><td>32.3</td><td>PointNeXt</td><td>2.3</td></tr>
+<tr><td>深度</td><td>32.0</td><td>Point Transformer</td><td>1.0</td></tr>
+</table>
+</div>
+<p class="caption">Table IV / V：左半为替换 3D 表征、右半为替换点云编码器的结果，均为 Hammer、Door、Pen、Assembly、Disassemble、Stick-Push 六任务平均，每任务 10 条演示。</p>
+<p>两个读点。点云与 Oracle 状态几乎打平（78.3 对 76.8），说明反投影出的点云已接近「直接给真值状态」。而编码器一侧落差更大：换表征最差也有 32，换编码器能掉到 1.0——「用点云」只是必要条件，「用对编码器」才是充分条件。</p>
+<div class="wide">
+<table>
+<tr><th>真机（40 条演示，各 10 次试验）</th><th>Roll-Up</th><th>Dumpling</th><th>Drill</th><th>Pour</th><th>平均</th></tr>
+<tr><td>Diffusion Policy（图像）</td><td>0</td><td>30</td><td>70</td><td>40</td><td>35.0</td></tr>
+<tr><td>Diffusion Policy（深度）</td><td>40</td><td>20</td><td>10</td><td>10</td><td>20.0</td></tr>
+<tr><td><b>DP3</b></td><td><b>90</b></td><td><b>70</b></td><td><b>80</b></td><td><b>100</b></td><td><b>85.0</b></td></tr>
+</table>
+</div>
+<p class="caption">Table VIII：四个真机任务的成功率（%），每任务 40 条人类遥操作演示、10 次试验。</p>
+<p>另外三个数：72 任务总平均 74.4 对 59.8（+24.2% 相对）；推理 12.7 对 12.3 FPS（约 3%）；安全事故率 0.0%，图像版 32.5%、深度版 25.0%。</p>
+<p><strong>这段数字不能怎么读。</strong>72 任务平均把 28 个 MetaWorld easy 与 6 个 hard 混在一起算术平均，不是难度均衡的 benchmark，跨论文比较没有意义。真机每任务只有 10 次试验，85% 的置信区间很宽，差一格就是 10 个百分点。12.7 对 12.3 FPS 只能读成「不比 2D 版慢」，不能读成「快」。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 点云前端可整块搬进 VLA：64 维/场景、三层 MLP、无预训练，成本几乎可忽略，作为视觉 token 之外的一路几何旁路。② 「去色 + 度量坐标 + 裁剪」本身就是样本效率手段，其验证方式（固定任务与演示数、只换表征）可直接复用为消融模板。③ 固定相机下 T-Net 与 BatchNorm 是负担。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 无语言就没有指令泛化，72 个任务对应 72 个策略。② 每任务从零训 3000 epoch，没有预训练语义。③ 固定相机与固定裁剪框，换视角要手工变换点云。④ 单视角遇遮挡即失明；颜色是线索时去色是负资产。</p>
+</div>
+</div>
+<p><strong>延迟与闭环。</strong>放到专题四的坐标里，DP3 是「加速前」的基线：10 步 DDIM 一步没省，没有蒸馏、没有流匹配。12.7 FPS 来自模型本身小——64 维特征、无 VLM、卷积 UNet——不是采样更少。这正是它的价值：给出了「拿掉大模型后纯几何条件能做到什么」的下界；A、B 模块要砍的那 10 步，就是这里的预算。</p>
+<p><strong>闭环风险。</strong>\(H=4\)、执行 3 步，短时域天然适合快速改向；但它没有任何置信度、没有失效检测，失败只能靠人停机——论文统计安全事故率的方式本身就是「人看到危险就按停」。</p>
+<p><strong>与后续 3D VLA 的分工。</strong>DP3 用最干净的对照回答「3D 表征本身值不值」：单任务、无语言、无预训练。<a href="../spatialvla/index.html">SpatialVLA</a> 问的是——把 3D 位置编码塞进多任务 VLA，红利还在不在。<a href="../corridorvla/index.html">CorridorVLA</a> 则问结构化几何先验能否替代数据。DP3 是它们的零假设基线。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先复现六任务对照。</b>固定任务、演示数与动作头，只换表征。验收：点云 ≥75、图像 ≤45；不达标先查内外参与裁剪框。</li>
+<li><b>编码器做减法验证。</b>先跑原版 PointNet，再逐项去掉 T-Net 与 BatchNorm。验收：从约 15 提到 ≥70；若几乎不动，说明数据管线有问题。</li>
+<li><b>点数扫 512 / 1024 / 2048。</b>验收：512 已够用，推理时间随点数近似线性下降；若 512 明显更差，检查 FPS 是否覆盖工作区。</li>
+<li><b>采样器锁死 DDIM 10 步。</b>不要顺手换 DPM-solver++：论文里它把 78.3 打到 48.3。</li>
+<li><b>接进 VLA 时先冻结前端。</b>编码器当 3D tokenizer，64 维拼到视觉 token 之后，只训动作头。验收：与纯 RGB 前端同数据量比样本效率。</li>
+<li><b>视角泛化单独测。</b>移动相机后手工变换点云并重调裁剪框，记录跌幅。验收：≤10 pp 可接受；&gt;20 pp 说明裁剪框是主要脆弱点。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Yanjie Ze, Gu Zhang, Kangning Zhang, Chenyuan Hu, Muhan Wang, Huazhe Xu, "3D Diffusion Policy: Generalizable Visuomotor Policy Learning via Simple 3D Representations", RSS 2024, arXiv:2403.03954。数字取自 Table I（72 任务主结果）、Table IV（3D 表征消融）、Table V（点云编码器消融）、Table VI（PointNet 逐步改造）、Table VII（设计选择消融）、Table VIII（真机主结果）、Table XIV（安全事故率），方法细节取自第 3 节与附录实现细节，Figure 3 为 Reach 泛化示例。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../spatialvla/index.html">SpatialVLA · 把 3D 位置编码接进 VLA</a> · <a href="../corridorvla/index.html">CorridorVLA · 结构化几何先验</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

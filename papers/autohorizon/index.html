@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AutoHorizon｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-3</div>
+<div class="eyebrow">Paper Deep Read · 让策略自己在注意力里读出「还能往下执行几步」</div>
+<h1>VLA Knows Its Limits: Adaptive Execution Horizons for Robot Policies</h1>
+<p>Haoxuan Wang、Gengyu Zhang、Yan Yan、Ramana Rao Kompella、Gaowen Liu（University of Illinois Chicago / Cisco Research）· arXiv 预印本（CVPR 2026 模板）｜<a href="https://arxiv.org/abs/2602.21445">arXiv</a> · <a href="https://hatchetproject.github.io/autohorizon/">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没改策略网络，也没加置信度头：只在一次前向的动作自注意力里找「注意力质心不再往后走」的拐点，把这个拐点当该 chunk 的执行步数。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>把执行时域从超参变成测试时的输出。π0.5（\(p=50\)）在 LIBERO 上，固定 \(e\) 从 10 拉到 50 会让 Object 从 97.1 掉到 67.9；而暴力搜参的 Static Oracle+ 每任务要跑 \(p\) 次 rollout。AutoHorizon 用一次前向的注意力换掉这 \(p\) 次搜索，四套件 96.5/98.0/94.4/92.1 对 96.4/97.6/93.9/91.9——赢得很薄（+0.1~0.5 pp，落在标准差内），卖点是不用扫参、且 \(N\) 随相位变。</p>
+<dl>
+<dt>最小可复用件</dt><dd>行归一化的动作自注意力 \(\mathbf{S}_t\in\mathbb{R}^{p\times p}\) → 行熵 \(H_t[i]\) 取 \(q=0.9\) 分位以下的行 → 质心累积最大值 \(\mu_t\) 的一阶差分小于 \(\tau=0.3\) 处判为平台 → 正反两向拼接。零训练、零标签。</dd>
+<dt>主要风险</dt><dd>判据与 \(p\) 未耦合：\(\Delta\mu\) 的单位是动作步，\(\tau=0.3\) 在 \(p=50\) 是 0.6% 的块、\(p=10\) 是 3%，短 \(p\) 上常直接返回 \(N=p\)，自适应退化成常数。分布外若变保守把 \(N\) 压到 1–3，每步重规划，延迟放大 4–6 倍。</dd>
+<dt>复现门槛</dt><dd>不需训练与额外数据，但要拿到某采样步内部的动作自注意力，纯黑盒 API 拿不到。开销只有「可忽略」的定性说法，没有毫秒数。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>执行时域不该是常数，也不该靠扫参定；策略自己的动作自注意力已经标出它还能往下执行多远。</strong></p>
+<p>做法：每个 chunk 取跨 block/head 平均的动作自注意力矩阵，用行熵筛掉弥散行，再用双向软指针定位「注意力质心停止前移」的拐点，得到该 chunk 的 \(N\)。\(p=50\) 时不必每任务跑 50 次 rollout 找最优时域，成功率与暴力搜参持平（96.5/98.0/94.4/92.1 对 96.4/97.6/93.9/91.9），\(N\) 均值 12.79–14.15、跨度 10–38，随抓取与搬运相位收放。代价：判据依赖内部注意力，黑盒不可用；且它没有动作误差监督，正确性只由端到端成功率间接背书。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个环节里主命中<strong>执行时域</strong>：这是全站唯一把「\(e\) 取几」变成在线输出的工作；同模块其余几篇改的是采样深度、相位切分与训练目标，对 \(e\) 多为固定或另行搜索。<strong>去噪步数</strong>只部分沾到——判据取第 1 或第 3 个采样步的注意力，但不去减少步数；<strong>动作接口</strong>也部分涉及，输出是 chunk 上的一个整数，不碰动作表示。</p>
+<div class="flowline"><span>生成路径</span><span class="part">去噪步数</span><span class="on">执行时域</span><span>条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>动作自注意力 \(\mathbf{S}_t\)（block/head 平均 + 行归一化）</td><td>\(p\times p\) 概率矩阵</td><td>每 chunk 读 1 次</td><td>是，零训练零标签</td><td>完全因果，只用本次前向</td></tr>
+<tr><td>行熵 \(H_t[i]\)，留 \(q=0.9\) 以下的锐利行</td><td>归一化熵 \(H/\log p\)</td><td>\(O(p^2)\) 逐行</td><td>是</td><td>与上一步无关</td></tr>
+<tr><td>质心前移 \(\Delta\mu_t[i]&lt;\tau\) 判平台</td><td>动作步/行，\(\tau=0.3\)</td><td>正反两次扫描</td><td>是</td><td>判决落在 chunk 前缀上</td></tr>
+</table>
+</div>
+<p>假设很具体：上游必须是 flow/diffusion + chunking，且动作 token 之间有显式注意力；下游执行器要接受「每 chunk 变长」的指令流。粒度是 chunk，所以它解决不了 chunk 内提前中止，也解决不了跨 chunk 一致性。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>现有 VLA 的 \(e\) 要么按经验定死，要么逐任务扫一遍。论文先把账算清：性能对 \(e\) 极其敏感，而且不单调。π0.5、\(p=50\)、LIBERO 上，\(e=10\) 时 Object 97.1、Spatial 94.9；\(e=50\) 时跌到 67.9 与 71.5，前者掉 29.2 pp。最优点也不在一处：Static Oracle+ 扫出的最优 \(e\) 在四套件是 5/13/15/15，\(p=10\) 是 10/8/10/10，GR00T（\(p=16\)）是 2/8/8/16——同一模型不同任务差 10 步以上，跨模型谈不上通用值。</p>
+<p>论文先给了存在性论证：设总步数 \(L\)、每次 chunk 切换的奖励损失 \(\delta^{c}\) 与 \(e\) 无关、第 \(j\) 段执行前缀与专家轨迹的偏离 \(\delta^{d}_{j}(e)=ke\log e\)，则</p>
+\[ \mathcal{L}(e)=\Big(\frac{L}{e}-1\Big)\delta^{c}+Lk\log e,\qquad e^{*}=\mathrm{clamp}\Big(\Big\lceil\frac{\delta^{c}}{k}\Big\rceil,\,1,\,p\Big) \]
+<p>\(\mathcal{L}\) 在 \(e^{*}\) 左侧严格下降、右侧严格上升，单峰，极小点随 \(\delta^{c}/k\)（切换代价与块内漂移之比）移动。作者明说这式子「只证明存在，不指导设计」，所以方法不去估这两个量，而是换一条路：读模型自己的注意力。</p>
+<p>另一个细节支持「按 chunk 变」而非「按任务定」：\(p=10\) 时最优 \(e\) 顶在边界 \(e=p\)，一旦 \(e&gt;p\) 就陡降；\(p=50\) 时落在中间。真机失败也能对进三个区间：太短迟滞不动、中段冲过头撞桌面、过长定位漂移掉物体。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-overview.png" alt="AutoHorizon 总览：左侧固定启发式时域、中间读注意力估计 e、右侧真机 rollout 的时域阶梯图">
+<p class="caption">Figure 1：(a) 固定启发式时域下每块只执行前 2 步；(b) 用预测过程中的动作自注意力估计每块的执行长度；(c) 真机 rollout 的估计时域在 12–14 间随抓取、搬运、放置相位跳变。</p>
+
+<h3>4.1 两个时域与判据的输入</h3>
+<p>先分开两个量：预测时域 \(p\) 是一次输出的动作数，执行时域 \(e\) 是真正下发的动作数，\(1\le e\le p\)；目标是每个 chunk 输出一个 \(N\)。判据的输入不是观测，而是一次前向里已算出的动作自注意力：各 block、各 head 的动作→动作注意力求平均，再逐行归一化，</p>
+\[ \mathbf{S}_t\in\mathbb{R}^{p\times p},\qquad \sum_{j=0}^{p-1}\mathbf{S}_t[i,j]=1 \]
+<p>\(\mathbf{S}_t[i,j]\) 是第 \(i\) 个动作 query 对第 \(j\) 个 key 的关注强度。选这块矩阵而非跨模态注意力，是因为两个观察都落在动作侧（4.2）。判据只在第 1 或第 3 个采样步算一次，整块沿用——所以是<strong>整块截断</strong>，不是逐步判决。</p>
+
+<h3>4.2 为什么动作自注意力可以当预测极限</h3>
+<p><strong>观察一：块内动作对视觉-语言 token 的注意力几乎不变。</strong>π0.5 的输入是 768 个视觉 token 加 200 个语言 token；热力图里同一 chunk 的所有动作行指向同一批 token，跨采样步、跨 rollout、跨模型都稳定。含义是：模型虽预测了 50 步，后段却未重新取信息，仍在用对前几步有效、对后几步过时的特征。</p>
+<p><strong>观察二：首尾动作 token 是注意力汇。</strong>动作自注意力在 \(j=0\) 与 \(j=p-1\) 最强，随步距迅速衰减到低平台（radial action sinks）。作者给两种解释：首动作累积误差最小、可当锚；训练时从专家轨迹随机采起始点，首尾都承担跨 chunk 连续性。</p>
+<p><strong>合成判据。</strong>注意力还压在首尾锚上，说明模型认为这段动作仍与锚对齐、仍受当前观测支撑；注意力塌回自身，就是在条件化自己生成的动作，误差开始累积。于是「锚上的注意力能撑多远」= 模型自认的可靠前缀。它是<strong>相对</strong>判据（质心前移量），不是绝对置信度，换 backbone 不必重标定量纲。</p>
+
+<h3>4.3 熵筛行、双向软指针与拼接</h3>
+<p><strong>第一步，筛掉弥散行</strong>——摊平的行给不出结构线索：</p>
+\[ H_t[i]=-\frac{1}{\log p}\sum_{j=0}^{p-1}\mathbf{S}_t[i,j]\log\mathbf{S}_t[i,j],\qquad R_t=\{\,i\mid H_t[i]\le Q_{0.9}(H_t)\,\} \]
+<p><strong>第二步，算每行「还往后看多远」并强制单调</strong>：行 \(i\) 的期望 key 位置即注意力质心，再取累积最大值防后退，</p>
+\[ \mu_t[i]=\max\Big(\sum_{j=0}^{p-1}j\,\mathbf{S}_t[i,j],\ \max_{k\le i}\mu_t[k]\Big) \]
+\[ P_t=\{\,i\mid \Delta\mu_t[i]&lt;\tau\,\},\qquad N_f=\Big\lfloor \mu_t\big[\min(R_t\cap P_t)\big]\Big\rfloor+1 \]
+<p>\(\Delta\mu_t[i]=\mu_t[i]-\mu_t[i-1]\) 表示注意力还在不在推进。即：在「锐利行 ∩ 平台行」里取最早的 \(i\)，其质心向下取整加一就是正向前缀。\(\tau=0.3\) 是唯一手设阈值，含义是「一行平均至少要比上一行多往后看 0.3 步，否则算停住」。</p>
+<p><strong>第三步，反向再来一次。</strong>行列同时翻转得 \(\tilde{\mathbf{S}}_t\)，同流程得 \(N_b\)；若 \(N_f+N_b\ge p\)，两端已覆盖到彼此，整块可信，取 \(N=p\)，否则取 \(N=N_f\)。这是对「首尾双锚」的直接回应：单用一个方向，另一端锚覆盖的区域永远浪费。论文自述 \(p\) 小时常触发全块覆盖，\(p\) 大时几乎总走前缀分支。</p>
+<p><strong>两个论文没写的边界。</strong>其一，若 \(R_t\cap P_t\) 为空（所有高置信行都还在推进、没有行判为平台），\(N_f\) 无定义，论文未给回退规则——实现上只能取 \(N=p\) 或 \(N=1\)，两者在分布外差别很大却都不在文内。其二，敏感性表里那个 \(L\)（取 2–6）应是「用哪个采样步的注意力」，正文未定义。</p>
+
+<h3>4.4 训练侧为零，推理侧只多读一次矩阵</h3>
+<p>无新参数、无新损失、无额外 rollout 数据，也不需要「后续动作与真实执行是否一致」这类标签。超参全程固定：\(q=0.9\)、\(\tau=0.3\)，π0.5 的 \(p=10\)/\(p=50\) 与 GR00T 的 \(p=16\) 共用；敏感性表显示 \(q\in[0.7,0.999]\) 时 LIB-10 落在 90.8–92.0、\(\tau\in[0.1,0.5]\) 时落在 90.0–92.1，波动约 2 pp。推理侧新增只有一次 \(p\times p\) 行熵、一次 cummax、两次前缀扫描，\(O(p^2)\)。<strong>但论文没给毫秒数</strong>，只说 "negligible"；与 2.8 ms 级的固定开销不可直接比。</p>
+
+<h3>4.5 失效条件</h3>
+<p>三个。其一，\(\tau\) 没按 \(p\) 归一化：同一个 0.3 在 \(p=50\) 里是 0.6% 的块、\(p=10\) 里是 3% 的块，短 \(p\) 更易一路判「没停住」而返回 \(N=p\)，这也解释了 \(p=10\) 上只赢 Oracle+ 0~1.2 pp。其二，跨 block/head 平均会把分歧抹平：少数 head 已「知道」该截断，平均后信号被稀释，论文没有单 head 对照。其三，判据无动作误差监督，它与「执行到第几步开始不可信」的相关性，全文只由端到端成功率间接体现。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>协议：π0.5（\(p=10\)、\(p=50\)）与 GR00T N1.5（\(p=16\)）；LIBERO 四套件，每任务 25 次 rollout、整体重复 3 次；RoboTwin 7 个双臂任务各 100 trials；真机为 Franka Research 3（DROID 设置），π0.5 \(p=50\)、150 条轨迹微调、3 个 pick-and-place、每设置 10 trials、每次上限 300 步，按四阶段解算率评分。</p>
+<div class="wide">
+<table>
+<tr><th>π0.5，\(p=50\)（LIBERO，SR %）</th><th>Spatial</th><th>Object</th><th>Goal</th><th>LIB-10</th></tr>
+<tr><td>\(e=10\)（0.2p）</td><td>94.9</td><td>97.1</td><td>92.7</td><td>91.2</td></tr>
+<tr><td>\(e=20\)（0.4p）</td><td>92.4</td><td>94.1</td><td>90.9</td><td>88.7</td></tr>
+<tr><td>\(e=30\)（0.6p）</td><td>87.1</td><td>91.5</td><td>86.0</td><td>82.4</td></tr>
+<tr><td>\(e=40\)（0.8p）</td><td>81.2</td><td>88.9</td><td>78.4</td><td>76.3</td></tr>
+<tr><td>\(e=50\)（1.0p）</td><td>71.5</td><td>67.9</td><td>74.5</td><td>68.6</td></tr>
+<tr><td>Static Oracle+（扫参）</td><td>96.4</td><td>97.6</td><td>93.9</td><td>91.9</td></tr>
+<tr><td><b>AutoHorizon</b></td><td><b>96.5</b></td><td><b>98.0</b></td><td><b>94.4</b></td><td><b>92.1</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 1：固定执行时域下成功率随 \(e\) 下降（表只给 0.2p 网格，图 2 网格更密，峰值出现在 \(e=5\)–15）；末两行是扫参最优与自适应。</p>
+<img class="figure" src="figures/fig2-horizon-curve.png" alt="执行时域与成功率的折线图，四条曲线先升后降">
+<p class="caption">Figure 2：π0.5、\(p=50\) 时四个 LIBERO 套件的成功率随执行时域变化，均在中间取到峰值后下降，阴影为重复间波动。</p>
+<p><strong>四个该记住的数字。</strong>① 非单调幅度：Object 从 \(e=10\) 的 97.1 掉到 \(e=50\) 的 67.9（−29.2 pp），Spatial 同期 94.9→71.5。② 最优点漂移：Oracle+ 在 \(p=50\) 取 5/13/15/15，\(p=10\) 取 10/8/10/10，GR00T 取 2/8/8/16。③ 对扫参基线的净收益：\(p=50\) 时 +0.1~+0.5 pp；GR00T 上 LIB-10 92.7 对 90.0（+2.7）。④ 动态 vs 同均值静态：按估计均值取 \(e=\lfloor m\rfloor/\lceil m\rceil\)，LIB-10 是 92.1 对 89.1/91.9，Goal 是 94.4 对 92.4/93.9——收益不全来自均值选对。</p>
+<p><strong>这段数字不能怎么读。</strong>\(p=50\) 上它和 Oracle+ 的差小于重复间标准差（Object ±0.6、Goal ±1.0），不能读成「显著优于最优固定值」；\(p=10\) 上差距更小，且此时常返回 \(N=p\)，更不能用来论证机制有效。真机 σ 大（Cube Plate ±15.7，Oracle+ 的 \(e=5\) 行甚至 0.0±0.0）是二值结果在 10 trials 下的必然。另有一处口径冲突：正文称「mask 掉语言 token 只有 marginal 下降」，同文附表在 \(p=50\)/\(e=10\) 行却给出 Goal 97.1→81.7、LIB-10 92.7→79.6，该结论只在 \(p=10\) 成立。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 判据是相对量（质心前移）而非绝对置信度，换 backbone 不必重标定量纲，三个模型三个 \(p\) 共用一套 \(q,\tau\)。② 双向拼接规则可直接搬到任何「首尾有锚」的序列生成器。③ 接口极轻：每 chunk 一个整数，不改网络、不占训练预算。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「注意力压在锚上 = 动作可信」在接触处最可疑：夹爪刚碰到物体时画面变化极小、注意力可能仍锚在起始动作，而真实需求是立刻重规划；真机只验了 3 个 pick-and-place，没有插拔、倒水。② 跨 block/head 平均抹掉了「谁在报警」。③ \(N\) 的可靠性只有端到端成功率背书，未与逐步动作误差做相关。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>\(N\) 变短直接抬高「单位动作的推理次数」：\(p=50\)、\(N\approx13\) 时约每 13 步一次前向，尚可；若判据在分布外变保守把 \(N\) 压到 2–3，前向频率升 4–6 倍，端到端可能反超固定 \(e=20\)。与异步推理叠加还有一条硬约束：\(N\) 不得小于 \(\lceil\text{推理延迟}/\text{控制周期}\rceil\)，否则队列里永远是过期 chunk；RTC 式软截断能吸收这种错配，AutoHorizon 自己没有这个下界。这正好与 PACE（换切分点）、AnyH（换训练目标）正交——本文只换截断位。</p>
+<p><strong>最小改造。</strong>不动网络，在现有 chunk 上挂一个截断判据：暴露某采样步动作自注意力 → 行归一化 → 熵筛 + cummax 质心 + \(\tau\) 平台 → 正反拼接 → 与下界取 max。</p><h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先验证你的模型也有峰。</b>扫 \(e\in\{1,5,10,15,20,30,40,p\}\) 四套件；验收：至少一个套件上峰值与 \(e=p\) 差 ≥5 pp。曲线单调就固定 \(e\)，别用这套。</li>
+<li><b>把 \(N\) 的轨迹打出来。</b>记录每 chunk 的 \(N\)、\(\mu_t\)、\(R_t\cap P_t\)；验收：均值落在扫参最优 ±3 内，单 episode 内 \(N\) 至少变 2 次，恒定即无信息量。</li>
+<li><b>按 \(p\) 归一化 \(\tau\) 再扫。</b>用 \(\tau'=\tau p/50\) 做 A/B；验收：\(p=10\) 与 \(p=50\) 的 \(N/p\) 均值相差 ≤0.1，避免短 \(p\) 退化成 \(N=p\)。</li>
+<li><b>加执行下界。</b>\(N\leftarrow\max(N,N_{\min})\)，\(N_{\min}=\max(2,\lceil\text{延迟}/\text{周期}\rceil)\)；验收：episode 墙钟 ≤ 固定最优 \(e\) 的 1.1 倍，SR 不低。</li>
+<li><b>做「同均值静态」对照。</b>用 \(e=\lfloor\bar N\rfloor\) 与 \(\lceil\bar N\rceil\) 各跑一遍；验收：动态必须同时超过两者，否则只是把均值调对了。</li>
+<li><b>接触密集任务单测。</b>插拔、倒水、旋拧上比接触帧的 \(N\) 分布；验收：接触帧 \(N\) 明显低于搬运帧，SR 不低于 \(e=5\)。</li></ul>
+<div class="srcbox">
+<p><b>来源：</b>Haoxuan Wang, Gengyu Zhang, Yan Yan, Ramana Rao Kompella, Gaowen Liu, "VLA Knows Its Limits: Adaptive Execution Horizons for Robot Policies"，arXiv:2602.21445（CVPR 2026 模板预印本）。数字取自 Table 1（π0.5 on LIBERO）、Table 2（GR00T N1.5 on LIBERO）、Table 3（RoboTwin）、Table 4（真机）、Table S5（Static Oracle+ 的 \(e\) 值）、Table S6（同均值静态对照）、Table S1（额外基线）、Table S3（超参敏感性）、Table S4（语言 token 消融）；方法公式取自 Sec. 3.1–3.4 与 Alg. 1；时域均值取自 Fig. 3 箱线图图例。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四总览 · 动作头生成路径</a> · <a href="../pace/index.html">PACE · 相位感知的 chunk 执行</a> · <a href="../horizon-sampling/index.html">执行时域与采样深度的耦合</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

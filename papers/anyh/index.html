@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AnyH｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-6</div>
+<div class="eyebrow">Paper Deep Read · 把执行时域变成运行时输入，而不是焊死的常数</div>
+<h1>AnyH: One Action-Chunking Policy for Any Execution Horizon</h1>
+<p>Guian Fang、Hai Ci、Mike Zheng Shou（Show Lab, 新加坡国立大学）· arXiv:2612.04360（2026-12 预印本，AAAI 2027 模板）｜<a href="https://arxiv.org/abs/2612.04360">arXiv</a> · <a href="https://enderfga.cn/AnyH">项目页</a> · <a href="https://github.com/Enderfga/AnyH">代码</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没换 VLA 骨架，只给动作头加了一条标量条件通道：请求几就监督前几步、按 \(h/H_{\max}\) 缩放位移，于是一个权重答所有整数时域。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>执行时域从超参变成输入，这件事本身就值得抄：一个标量嵌入替掉五个专家模型，Square 15 个 seed×h 单元全胜，真机注入延迟下 59/60。但 §4.5 的检验说明不同 h 的动作前缀几乎重合（L1 差 &lt;.05），h 在单步生成下主要调重规划节奏而非动作形状——这也解释了论文自做的观测侧选择器为何全输给最佳固定 h。</p>
+<dl>
+<dt>最小可复用件</dt><dd>\(\bar h=h/H_{\max}\) 经正弦特征加两层 MLP 注入三处；损失只在前 \(h\) 位算，\(h\) 从五点菜单均匀采样。位移写成 \(z_h=z+(h/H_{\max})u_\theta\)，任何 h 仍 1-NFE。</dd>
+<dt>主要风险</dt><dd>off-menu 靠嵌入插值，而插值需要锚点：只训端点 \(\{2,32\}\) 时 \(h\le16\) 全归零。容量共享也有代价——\(\pi_{0.5}\) 上 off-menu 只在两项任务超过最佳固定档。收益里一大块是「重规划更勤」。</dd>
+<dt>复现门槛</dt><dd>只加一条条件通路与掩码损失，不动骨干；单卡 H200 按 A2A 配方（300 epoch、bs 32）。真门槛是对照：五个单 h 专家得自己按同结构同 epoch 训出来。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>一句话：</strong>AnyH 把执行时域从训练超参改成运行时输入，一套权重答 \(h\in[2,H_{\max}]\) 的全部整数，含没训过的 11。<strong>做法：</strong>\(\bar h\) 经正弦嵌入与 MLP 注入目标编码器、流网络、解码器，位移按 \(h/H_{\max}\) 缩放，任何长度都 1-NFE。<strong>换来：</strong>Square 十五个 seed×h 单元全胜五个单 h 专家，真机注入延迟 59/60。<strong>代价：</strong>可寻址不等于可选择，短 h 主要改重规划节奏，长 h 靠前缀监督撑着。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>执行时域</strong>：h 从「焊死的常数」变成「生成器的输入变量」，是本模块唯一把 H 做成条件而非调度规则的工作。<strong>条件与先验</strong>、<strong>动作接口</strong>各占一半：h 是新的标量条件通道；单步流图把一块动作压成一次前向。</p>
+<div class="flowline"><span>生成路径</span><span>去噪步数</span><span class="on">执行时域</span><span class="part">条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>请求时域 \(h\)</td><td>整数，\([2,32]\)</td><td>1 次前向 / 块</td><td>否，须重训</td><td>因果，只读 \(o,z\)</td></tr>
+<tr><td>推理延迟 \(L\)</td><td>控制步</td><td>\(h_{\min}=\lceil 2L+m\rceil\)</td><td>是，零任务标签</td><td>在线，读实测延迟</td></tr>
+<tr><td>场景速度 \(v\)</td><td>m/s</td><td>需一次 LOOCV 标定</td><td>部分，需离线 rollout</td><td>在线，读外部信号</td></tr>
+</table>
+</div>
+<p>与缓存/记忆无关：不复用历史。在线性干净——策略是 \((o,z,h)\) 的确定性函数，h 在重规划前给定，不读未来帧；唯一历史是最近 8 帧本体状态编成的 \(z\)。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>关键不是「短好还是长好」，而是两侧失效机制不同。短 h 失在时序：队列剩 \(L\) 个动作时发请求，预测 \(L\) 步后才到并跳掉前 \(L\) 个陈旧动作，新鲜动作只剩 \(h-L\)；要覆盖这段等待而不空队列须 \(h-L\ge L\)，加余量 \(m=2\) 得 \(h_{\min}(L)=\lceil 2L+m\rceil\)。长 h 失在语义：场景在动，动作仍由旧观测规划，上限 \(h_{\max}(v)\)。可部署区间是 \(h_{\min}(L)\le h\le h_{\max}(v)\)；一族条件共用同一个固定 h，只在区间相交时成立。</p>
+<p>这个形式化的用处是把「H 该设多少」从调参变成<strong>可行性判定</strong>——输送带实验就是在证明区间不相交。已有绕法都不解决：观测侧截断（PACE、SG-AC）截断前那些动作未按目标长度条件化；异步包装（RTC、DADP）只平滑过渡，生成器仍固定 h；多模型 bank 把训练成本乘上档位数，部署仍锁在菜单里。</p>
+<p>论文的隐含假设可写成：同一观测下动作前缀对 h 的依赖是光滑的，故稀疏菜单能插值。作者自己的消融划了边界——只训端点 \(\{2,32\}\) 时 \(h\le16\) 全为 0；光滑是局部的，需要中段锚点。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-pipeline.png" alt="AnyH 框架总图：学习时采样 h 并只监督前 h 步，生成时一次前向，推理时一套权重答多个 h，部署时由控制器给 h">
+<p class="caption">Figure 1：(a) 采样菜单时域 \(h\)，条件化策略并把损失掩到前 \(h\) 步；(b) 流图一次前向出整块；(c) 一套权重同时应答 \(h=4,8,11,32\)，红虚线标出各请求的执行边界；(d) 外部控制器读延迟与场景速度后下发 \(h_t\)。</p>
+
+<h3>4.1 输入、输出与 h 的注入路径</h3>
+<p>输入三样：多视角图像（每视角一个 ResNet-18 + GroupNorm，训练随机裁 \(76\times76\)）、最近 8 帧本体状态、任务条件。<strong>h 不进图像侧，只进动作侧</strong>：\(\bar h=h/H_{\max}\) 经正弦特征加两层 MLP 得到一个向量，同时注入三处——目标编码器 \(E_{\text{fut}}\)（与展平后的补零块拼接）、流网络 \(u_\theta\)（与 flow-time 通路并列调制）、解码器 \(D_\theta\)（加到输入投影，再接 4 个宽 512 的 MLP 块）。这条通路是加性的，不改变任何张量形状，所以「切换 h」在实现上就是换一个标量。</p>
+<p>输出是固定宽度张量 \(\hat{a}^{(h)}_{1:H_{\max}}\)，但训练只监督前 \(h\) 位、部署只执行前 \(h\) 位，其余位无监督也丢弃：<strong>网络形状与计算量都不变</strong>，h 只改「哪些位算数」。同一状态查询多个 h 时共享同一个 \(o\) 与 \(z\)，因此前缀差异只能来自 h——这是 §4.5 检验的前提。</p>
+
+<h3>4.2 单步流图：用 \(h/H_{\max}\) 缩放位移</h3>
+<p>沿用 A2A 的潜空间动作自编码器：\(E_{\text{hist}}\)（三层 stride-1D 卷积）把 8 帧本体历史压成 \(z\in\mathbb{R}^{512}\)，未来编码器把补零前缀编码成目标潜变量。多步 flow matching 要把速度场积分 \(K\) 次，延迟乘 \(K\) 倍，直接抬高 \(h_{\min}\)。AnyH 换成平均速度映射，给定 \(z,o,h\) 一次前向出终点：</p>
+\[ z_h = z + \frac{h}{H_{\max}}\,u_\theta(z,o,h),\qquad \hat{a}^{(h)}_{1:H_{\max}} = D_\theta(z_h,h) \]
+<p>因为 \((z,e_h)\) 是配对转移，\([0,h/H_{\max}]\) 上的平均速度有闭式解 \((H_{\max}/h)(e_h-z)\)，不需要 MeanFlow 的雅可比向量积项，训练也不必模拟积分。<strong>系数 \(h/H_{\max}\) 扮演「有效传输步长」</strong>：h 越大，从 \(z\) 推到 \(e_h\) 的位移越大。去掉缩放后 Square 的 \(h=2,4,8\) 从 .400/.613/.917 掉到 .297/.497/.860。另有一个反直觉结果：加半群组合约束反而在所有 h 上降成功率，说明这个映射并不真满足半群性。</p>
+
+<h3>4.3 训练侧：随机时域 + 掩码重建</h3>
+<p>每个样本抽一个目标时域，菜单稀疏五点且均匀：</p>
+\[ h \sim \mathcal{U}(\mathcal{H}_{\text{train}}),\qquad \mathcal{H}_{\text{train}}=\{2,4,8,16,32\} \]
+<p>监督目标本身随 h 变：\(e_h=E_{\text{fut}}(a^{\text{pad}}_{1:h},h)\)，把补零到 \(h\) 步的示范前缀连同 h 一起编码。损失是潜变量回归加两路重建，重建只在监督位集合 \(\mathcal{M}=\{(b,i):i\le h_b\}\) 上取平均，避免不同 h 的重建尺度不一致：</p>
+\[ \mathcal{L}(\theta)=\lambda_z\,\text{MSE}(z_h,e_h)+\lambda_{\text{rec}}\bigl(\ell_{\mathcal{M}}(\hat{a}^{(h)})+\ell_{\mathcal{M}}(\tilde{a}^{(h)})\bigr) \]
+<p>\(\lambda_z=2\)、\(\lambda_{\text{rec}}=0.5\)。配方：AdamW、lr \(10^{-4}\)、500 步 warmup 接 cosine、EMA 0.75、bs 32、每 epoch 250 步共 300 epoch、\(84\times84\) 输入、全程 \(H_{\max}=32\)。<strong>采样分布本身被消融过</strong>：均匀采样均值 .191，逆 \(h\) 加权只有 .091；离散查表嵌入 .077，连续正弦嵌入 .191——h 必须以连续标量存在，才能插到菜单之外。</p>
+
+<h3>4.4 部署接口：执行与选择分离</h3>
+<p>论文把「谁能生成」与「该要多少」拆成两式：</p>
+\[ h_t=g(d_t,o_t),\qquad \hat{a}^{(h_t)}_{1:h_t}=\pi_\theta(o_t,h_t) \]
+<p>控制器两个：只读延迟的 latency dial \(g(L)=\text{clip}_{[2,H_{\max}]}(\lceil 2L+m\rceil)\)，不吃任务标签；带速度项的仿射控制器 \(g(L,v)=\text{clip}_{[2,H_{\max}]}(\text{round}(\alpha L+\beta v+\gamma))\)，系数用最小二乘拟合到各条件的 hindsight 最优 h（全网格解 \(2L-70v+5.5\)）。<strong>切换成本确实近乎零</strong>：H200 上菜单查询 5.77–6.13 ms/块，10 次迭代基线约 68 ms；RTX 5090 上 1-NFE 中位 4.3 ms，跨 \(h\in\{2,4,8,16\}\) 波动不到 0.5 ms，含相机预处理的端到端约 9.5 ms。「任意 h」不是并行跑多个 h 换来的，是同一前向换一个标量。</p>
+
+<h3>4.5 关键检验：不同 h 下的动作一致吗</h3>
+<p>这是本页最该记住的一点。<strong>论文确实做了这个检验，但不在 \(H=1\) 与 \(H=8\) 之间</strong>——可寻址下界是 2，h=1 不在支持范围内。它给的是任意两档 h 的共享前缀 L1 距离 \(D(h,h')\)：相邻档只差 .003–.005（归一化 \([-1,1]\) 动作单位），即便 \(h=2\) 与 \(h=32\) 之间也不超过 .05，四个任务一致。</p>
+<img class="figure" src="figures/fig2-nesting.png" alt="左图为共享前缀距离随时域比值的增长，右图为各分位上的结果分歧率">
+<p class="caption">Figure 2：(a) 共享前缀 L1 距离 \(D(h,h')\) 对 \(|\log_2(h'/h)|\)，四个任务均落在 .05 动作尺度线以下；(b) 按 \(D(s)\) 分位分箱的结果分歧率，最紧一箱仍为 .25，整体约 .29。</p>
+<p>这个结果有两层含义。正面：h 条件化不是给每个长度换一条轨迹，而是让同一前缀在不同长度下保持一致，所以切换平滑，长 h 退化时不会突然给出另一套动作。限定：既然动作几乎一样，h 改成功率的机制就主要是「多久重规划一次」。这正是 4.5(b) 的结论——按前缀距离分箱，最紧那箱（\(D\in[.003,.009]\)）的结果分歧率仍有 .25；候选块之间看不出谁更好，所以只看单步动作的观测侧选择器拿不到信息。至于只执行第一个动作的极端情形（\(h_{\text{exec}}=1\)），附录给的是成功率被压平到 .69–.71（承诺 8 步时 .767）且推理开销翻倍，不是一致性结论。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>仿真三个骨干（A2A / CP / \(\pi_{0.5}\)）覆盖 robomimic 四任务、Push-T、RoboTwin 2.0 三任务与 ManiSkill 输送带；每格 \(N=300\)，Wilson 95% 半宽最大 \(\pm.057\)。专家基线为五个同架构同 epoch 独立训练的模型（合计 5 倍）。真机 15 Hz Franka 八任务，注入恒定延迟 \(\tau\in\{0.2,0.5,1.0\}\) s（\(L=3/7.5/15\) 步，下限 8/17/32），每格 20 次。</p>
+<div class="wide">
+<table>
+<tr><th>Square（\(N{=}300\)，3 seed 均值）</th><th>\(h{=}2\)</th><th>\(h{=}4\)</th><th>\(h{=}8\)</th><th>\(h{=}16\)</th><th>\(h{=}32\)</th></tr>
+<tr><td>五个专家（逐 h 单训）</td><td>.017</td><td>.278</td><td>.846</td><td>.820</td><td>.423</td></tr>
+<tr><td>截断 \(h{=}32\) 专家</td><td>.000</td><td>.000</td><td>.260</td><td>.350</td><td>.420</td></tr>
+<tr><td>AnyH（一套权重）</td><td><b>.403</b></td><td><b>.619</b></td><td><b>.892</b></td><td><b>.837</b></td><td><b>.820</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 1：Square 上的单模型与逐时域专家对比，成功率（%），专家为 5 个模型各自训练。</p>
+<p><strong>关键读点。</strong>① 十五个 seed×h 单元全胜，不靠平均摊平：短端 +.386/+.341，长端 \(h=32\) 从 .423 到 .820——专家被开环漂移拖死。② 截断实验 .000/.000：短执行不能靠剪长块，必须重新条件化，这是 A 类的分水岭。③ 18 个 off-menu 格 Wilson 区间全与相邻训练档重叠，Transport 在 \(h=7\) 取峰值。④ 输送带 12 格：同 LOOCV 控制器下原生查询 .240 零失败格，四模型 bank 四舍五入 .221 带 1 个零格，hindsight 上限 .255。</p>
+<div class="wide">
+<table>
+<tr><th>真机（20 次/格）</th><th>\(\tau{=}0.2\) s（下限 8）</th><th>\(\tau{=}0.5\) s（下限 17）</th><th>\(\tau{=}1.0\) s（下限 32）</th><th>合计</th></tr>
+<tr><td>固定 \(h{=}8\)</td><td>20/20</td><td>4/20</td><td>0/20</td><td>24/60</td></tr>
+<tr><td>固定 \(h{=}16\)</td><td>19/20</td><td>19/20</td><td>2/20</td><td>40/60</td></tr>
+<tr><td>固定 \(h{=}32\)</td><td>16/20</td><td>17/20</td><td>18/20</td><td>51/60</td></tr>
+<tr><td>AnyH + \(g(L)\)</td><td><b>20/20</b></td><td><b>20/20</b></td><td><b>19/20</b></td><td><b>59/60</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 2：Franka 静态抓放下注入恒定延迟的成功次数，每格 20 次，三档延迟各对应一条不同的无停顿时域下限。</p>
+<p><strong>不能怎么读。</strong>单任务 Square、\(84\times84\) 输入、单 seed 主表加三 seed 复核，与 LIBERO / CALVIN 不可比；真机只测静态场景的恒定延迟，动态物体与 episode 内抖动只在仿真验证。跨骨干增益不齐：\(\pi_{0.5}\) 的 Dump Bin off-menu .777 仍低于最佳固定 .850，Stack Bowls 的 off-menu 也比自身 \(h=16\) 低 .013；Transport 上 .637 仍低于 CP 的 .753。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 加性标量条件（正弦 + MLP，三处注入）改动小到一个模块，不动骨干。② 掩码前缀损失：只在 \(i\le h\) 上算重建，样本量不随 h 变化，这是能稳的关键。③ 两句不等式就能判断固定 H 够不够用。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「插值可靠」只在菜单含中段锚点时成立。② 「h 越大越稳」在低延迟下相反：2.1 s 开环承诺会过冲（16/20）。③ 「观测能选 h」被论文自己否掉：PACE、SG-AC、离散度三类在多阶段 Transport 上显著下滑。④ \(h_{\max}(v)\) 依赖标定 rollout，换场景要重标。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>最实际的风险是<strong>时序假设</strong>：\(h_{\min}\) 假定延迟恒定且能在请求时刻测得。真实 VLA 延迟是重尾的，用 p50 算出的下限会在 p95 抖动时失效，而论文只测了三档恒定延迟。其次是 h 成为分布外输入：连续嵌入能外推一点，但没有保证。第三是容量共享：一个解码器要同时服务 2 步的修正与 32 步的开环承诺。</p>
+<p><strong>最小改造。</strong>不动骨干，只做两件事：动作头条件通路加 \(\bar h\)（与 flow-time 并列调制），损失加掩码。若已有单步生成器不必重做——CP 骨干就复用原生单步蒸馏、只注入 \(\bar h\)。若动作头仍是 10 步积分，先单步化再加 h，否则短 h 永远被 \(2K\tau\) 的下限挤出去。与异步推理配合时，h 应覆盖「下次预测到达前的等待」，不是补「已发生的延迟」；两者差一个 \(L\)，混用会让新鲜动作只剩 \(h-2L\)。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先量延迟再谈 h。</b>记录重规划链路 p50/p95 延迟，按 \(\lceil 2L+m\rceil\) 算下限；验收：下限不超过现有块长，否则先单步化。</li>
+<li><b>加条件通路并只监督前缀。</b>\(\bar h\) 走正弦 + 两层 MLP 注入三处，损失掩到 \(i\le h\)；验收：同一 \((o,z)\) 下 \(h=2\) 与 \(h=32\) 的前缀 L1 差 &lt;.05。</li>
+<li><b>菜单至少五档且含中段锚点。</b>起点 \(\{2,4,8,16,32\}\) 均匀采样；验收：换成端点 \(\{2,32\}\) 对照，中段应大幅掉分，否则条件通路没生效。</li>
+<li><b>off-menu 抽三档实测。</b>取 3、7、11 各跑 300 次；验收：三格 Wilson 区间都与相邻训练档重叠，锯齿说明 h 嵌入被离散化。</li>
+<li><b>控制器分两级上线。</b>先上 \(g(L)\) 再上 \(g(L,v)\)；验收：延迟×速度网格上零成功格为 0，均值不低于最佳固定 h。</li>
+<li><b>给 h 切换加限速。</b>论文未讨论连续两步请求不同 h；限每步 \(|\Delta h|\le 8\) 并记录切换频率，验收：动作 L1 跳变 &lt;.05 且不空队列。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Guian Fang, Hai Ci, Mike Zheng Shou, "AnyH: One Action-Chunking Policy for Any Execution Horizon", arXiv:2612.04360（2026-12 预印本）。数字取自 Table 2（专家/截断/AnyH on Square 与 Table S2 逐 seed）、Table 5（真机延迟）、Table 6（输送带 12 格）、Table 8（条件化阶梯）、Table S1（设计消融）与 Compute and Timing 段；公式取自第 3 节 Eq. (1)–(7)。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径总览</a> · <a href="../chunktrust/index.html">ChunkTrust · 动作专家证据</a> · <a href="../horizon-sampling/index.html">执行时域与采样深度的耦合</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AdaVLA｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-1</div>
+<div class="eyebrow">Paper Deep Read · 免训练自适应步长：让轨迹曲率决定 ODE 积分走多快</div>
+<h1>AdaVLA: Adaptive Step Flow Matching for Training-free Acceleration of Vision-Language-Action Models</h1>
+<p>Sunghwan Han、Youngtae Han、Youngmin Yi（西江大学人工智能系）· arXiv 预印本（2026，IEEE 会议模板）｜<a href="https://arxiv.org/abs/2608.29208">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没改 flow matching 的训练目标，只把推理时等距的 10 步 Euler 换成「直就跳到终点、弯就缩步」的变步长；同一曲率信号顺带调 MLP 剪枝率。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>AdaVLA 把固定 10 步 Euler 换成由速度场曲率驱动的变步长：轨迹近线性就一次跳到终点，弯就把步长缩到 \(\hat{s}_\tau\) 继续走，免训练、免校准，只读推理时的速度场。Jetson AGX Orin 上 \(\pi_{0.5}\) 从 958.54 ms 降到 513.35 ms（1.87×）、成功率 98.65%→99.45%；X-VLA 从 387.52 ms 降到 173.09 ms（2.24×）、98.50%→98.90%。同一曲率还调 MLP 剪枝率，但延迟收益主要来自步长。</p>
+<dl>
+<dt>最小可复用件</dt><dd>曲率 \(C=\|v_\tau-v_{\text{mid}}\|_2/(\|v_{\text{mid}}\|_2+\varepsilon)\) 加两分支：低曲率直接跳到终点，高曲率用有界步长 \(\hat{s}_\tau\) 推进。RK2 中点用 2 NFE 换最长 2s 的步长，中点向量同时充当更新向量，不额外多付一次前向。</dd>
+<dt>主要风险</dt><dd>曲率是「轨迹直不直」的启发式，不是局部截断误差；阈值因模型而异（\(\pi_{0.5}\) 取 0.15、X-VLA 取 0.002），跨模型不能直接搬。单块延迟有抖动，论文报每步标准差 19–21 ms；大步长在接触瞬变处会过冲，真机 Task 3/4 掉点。</dd>
+<dt>复现门槛</dt><dd>不需要训练数据与微调，\(\pi_{0.5}\)、X-VLA、SmolVLA 的 checkpoint 都在 LeRobot 公开；只需能读 Action Expert 的速度场并控制迭代数。真正门槛是给每个新模型重扫 \(C_{\text{th}}\)，论文没有通用常数。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>AdaVLA 不是「均匀少跑几步」，而是把步长本身变成状态相关的——读速度场在中点前后的变化当曲率，直则跳到终点、弯则缩步，同一信号顺带调 MLP 剪枝率。<strong>做了什么：</strong>免训练地在推理时按 \(C\) 改迭代步长与剪枝率，不动权重、不蒸馏。<strong>换来什么：</strong>Orin 上 1.87×/2.24× 加速，成功率不降反升 0.8/0.4 pp。<strong>代价：</strong>阈值按模型重调、延迟有抖动、大步长在接触瞬变处会过冲（真机 Task 3、4 掉点）。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个环节里主命中<strong>去噪步数</strong>：它直接改 Action Expert 里 ODE 积分用多少步、每步走多远，这是全文收益的主轴。<strong>生成路径</strong>是部分命中：曲率读的是轨迹本身的直度，等于对「路径长什么样」做了一个在线判断，但它不重参数化路径、不改插值形式。其余四格不动——执行时域由原模型决定，条件与先验仍是观测与语言，动作接口仍是同一动作块，评测沿用 LIBERO 协议。</p>
+<div class="flowline"><span class="part">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span>条件与先验</span><span>动作接口</span><span>评测</span></div>
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>速度场相对曲率 \(C\)（\(v_\tau\) 与 \(v_{\text{mid}}\) 的 L2 差，按 \(\|v_{\text{mid}}\|\) 归一）</td><td>无量纲</td><td>迭代上限约等于默认 10 步（\(s=0.1\)），每迭代 2 NFE</td><td>免训练、免校准</td><td>完全因果，只发生在单块 ODE 内部</td></tr>
+<tr><td>Participation Ratio 层重要度 \(\delta_l\)</td><td>\([0,1]\)</td><td>调制每层 MLP 剪枝率 \(p_l\)</td><td>免训练（仅前向统计）</td><td>初始前向或步数用尽时重算</td></tr>
+<tr><td>通道重要度 \(I_i\)</td><td>标量</td><td>结构化剪枝保留比例</td><td>免训练</td><td>同上，低频重排</td></tr>
+</table>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>论文先给延迟剖面（Table I，\(\pi_{0.5}\) 在 Jetson AGX Orin 上跑 LIBERO）：VLM 主干约 386.53 ms、占 40%，每层 MLP 12.47 ms 远高于自注意力 3.05 ms；Action Expert 的 flow matching 557.78 ms、占 58%，单步 53.75 ms，10 步累计成主瓶颈。即在 flow-matching VLA 里「生成动作」比「读图推理」更贵，只压 VLM 的 SparseVLM、FastV 收益有限——FastV 在 X-VLA 上只省 2.3 ms。</p>
+<p>第二个约束是数据不可得：TinyVLA、DeeR-VLA、EfficientVLA 一类加速要微调或校准集，部署现场常拿不到。问题于是收窄成：<strong>能否只靠推理时读到的量缩短 ODE 迭代，且不靠数据、不改权重？</strong>作者的假设可证伪地写成一句——动作空间维度远低于图像，若无不确定状态，轨迹应近似直线，故「直度」可当置信度代理。这个假设成立与否，决定方法在什么场景有效。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-method.png" alt="AdaVLA 总体框架：左侧 VLM 主干与 MLP 剪枝，右侧 Action Expert 的自适应步长与直接跳转">
+<p class="caption">Figure 2：左侧为 VLM 主干、按重要度重排并剪枝的 MLP 与跨注意力；右侧 Action Expert 分两支：高曲率用中点向量走一小步 \(\hat{s}_\tau\)，低曲率直接跳向终点；剩余步数为 0 或初始前向时触发重要度重算。</p>
+
+<h3>4.1 输入与两个时间轴</h3>
+<p>flow matching 在 Action Expert 里把高斯噪声沿线性路径送到动作块 \(A_t\in\mathbb{R}^{H\times D}\)：\(A_t^\tau=\tau A_t+(1-\tau)\epsilon\)，训练目标是与 \(\tau\) 无关的速度场 \(\mathbf{u}=A_t-\epsilon\)。基线推理从 \(\tau=0\) 用固定步长 \(s=0.1\) 的 Euler 走 10 步到 \(\tau=1\)。AdaVLA 不改路径、不改权重，只在同一区间把「等距 10 步」换成「依曲率伸缩的变步长」。两个时间要分清：外层控制步 \(t\)，内层积分变量 \(\tau\)；自适应只发生在<strong>单块生成内部</strong>。</p>
+
+<h3>4.2 曲率：用 RK2 中点差分给「直不直」打分</h3>
+<p>每迭代先在当前 \(\tau\) 算速度 \(v_\tau=\mathbf{v}_\theta(\tau,A_t^\tau,o_t)\)，再按 RK2 中点走一半：\(\tau_{\text{mid}}=\tau+\frac{1-\tau}{2}\)，\(A_t^{\text{mid}}=A_t^\tau+v_\tau\frac{1-\tau}{2}\)，算第二个速度 \(v_{\text{mid}}\)。曲率定义为两速度的相对差：</p>
+\[ C=\frac{\|v_\tau-v_{\text{mid}}\|_2}{\|v_{\text{mid}}\|_2+\varepsilon} \]
+<p>它读的是速度场沿轨迹的一阶有限差，按终点方向归一化，衡量这段有多不直；<strong>不是显式二阶导，也不是 RK45 的局部截断误差估计</strong>，只是直度启发式，\(\varepsilon\) 做数值稳定。关键记账：中点那次 NFE 不白算——\(v_{\text{mid}}\) 直接当更新向量，作者称它比 \(v_\tau\) 低方差、更稳。故单迭代 2 NFE 换最长 2s 推进，与 Euler 每单位 \(\tau\) 的预算持平；低曲率时整条轨迹只花这一次迭代（2 NFE）。</p>
+
+<h3>4.3 两分支：跳到终点，还是有界变步长</h3>
+<p><strong>低曲率 \(C&lt;C_{\text{th}}\)：</strong>判为近线性，用 \(v_{\text{mid}}\) 外推，跳过所有剩余迭代直接到终点：</p>
+\[ A_t^{\text{final}}=A_t^\tau+v_{\text{mid}}\,(1-\tau) \]
+<p>同时把该层剪枝率往上推 \(p_l'=\min(1.0,\;p_l+e^{1-\delta_l}(C_{\text{th}}-C))\)。<strong>高曲率 \(C\ge C_{\text{th}}\)：</strong>目标步长取 2s，用 \(C_{\text{th}}/C\) 打折，并夹在 \([s,(1-\tau)/2]\)：</p>
+\[ \hat{s}_\tau=\min\left(\frac{1-\tau}{2},\;\max\left(s,\;\frac{C_{\text{th}}}{C}\cdot 2s\right)\right) \]
+<p>再 \(A_t^{\tau+\hat{s}}=A_t^\tau+v_{\text{mid}}\,\hat{s}_\tau\)，剪枝率下调 \(p_l'=\max(0,\;p_l-e^{\delta_l}(C-C_{\text{th}}))\)。下界 \(s\) 防停滞、上界 \((1-\tau)/2\) 防越过终点，这两条界是它<strong>唯一的稳定性判据</strong>。<strong>没有步长拒绝（step rejection）</strong>：不重算已走过的段、不回退，只按本次 \(C\) 决定「跳」还是「缩」。若迭代数用尽，才视为上下文突变，触发层重要度与通道重排——这是唯一的「事后」动作，且作用于剪枝而非步长。论文未单列最大迭代数常数，只按 \(s=0.1\)（10 步）运行，需按实现补。</p>
+
+<h3>4.4 同一信号驱动的第二轴：PR 层重要度与通道重排</h3>
+<p>曲率也调 VLM 的 MLP 结构化剪枝。层重要度用 Participation Ratio 替代 SVD：\(G_l=A_l^\top A_l\)，\(\text{PR}_l=(\text{tr}(G_l))^2/\|G_l\|_F^2\)，min-max 归一成 \(\delta_l\in[0,1]\)。通道重要度取激活幅度乘投影权重范数 \(I_i=\|[\phi(\text{Gate}(x))\odot\text{Up}(x)]_i\|_2\cdot\|w_{\text{Down},i}\|_2\)，排序后保留前若干比例，免掉校准数据。重排只在初始前向或步数用尽时做，属低频。</p>
+
+<h3>4.5 「training-free」到底免了什么，失效在哪</h3>
+<p><strong>免的是「训练与数据」：</strong>不取训练集、不微调、不蒸馏、不离线校准，权重原样不动。<strong>没免的是「推理改结构」：</strong>迭代步数变了，MLP 通道被结构化裁剪并按重要度重排，计算图确实被改写，不能宣称与全量模型逐位等价。</p>
+<p>失效条件三条。其一，<strong>速度场高频或动作多峰</strong>时，每段曲率都高，2s 步长走不满，省不下多少，2 NFE/迭代的元开销反而更显；其二，<strong>接触瞬变</strong>（刚抓住、物体滑落）处速度方向突变，若 \(C_{\text{th}}\) 偏高会被误判为直、跳到终点而过冲——作者把真机 Task 3/4 掉点归因于「大步长使动作轨迹变粗」；其三，<strong>阈值不通用</strong>，\(\pi_{0.5}\) 用 0.15、X-VLA 用 0.002，差近两个数量级，说明 \(C\) 的绝对尺度随速度场量级漂移，换模型必须重扫。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>设置：两个 flow-matching VLA——\(\pi_{0.5}\)（3.3B）与 X-VLA（0.9B），默认 \(s=0.1\)（10 步）；LIBERO 四个 suite（Spatial/Object/Goal/Long），每任务 50 rollouts；成功率在 A10 上测，延迟与能耗在 Jetson AGX Orin 上测；对比原模型与两个免训练加速法 SparseVLM、FastV；\(C_{\text{th}}\) 分别取 0.15 与 0.002，由网格搜索定。</p>
+<div class="wide">
+<table>
+<tr><th>Backbone</th><th>方法</th><th>平均成功率 (%)</th><th>Orin 延迟 (ms)</th><th>加速比</th></tr>
+<tr><td rowspan="4">\(\pi_{0.5}\) 3.3B</td><td>Baseline</td><td>98.65</td><td>958.54</td><td>1.00×</td></tr>
+<tr><td>+ SparseVLM</td><td>96.35</td><td>945.09</td><td>1.01×</td></tr>
+<tr><td>+ FastV</td><td>67.05</td><td>863.84</td><td>1.11×</td></tr>
+<tr><td><b>+ AdaVLA</b></td><td><b>99.45</b></td><td><b>513.35</b></td><td><b>1.87×</b></td></tr>
+<tr><td rowspan="4">X-VLA 0.9B</td><td>Baseline</td><td>98.50</td><td>387.52</td><td>1.00×</td></tr>
+<tr><td>+ SparseVLM</td><td>92.20</td><td>389.60</td><td>≈1.00×</td></tr>
+<tr><td>+ FastV</td><td>94.30</td><td>385.21</td><td>1.01×</td></tr>
+<tr><td><b>+ AdaVLA</b></td><td><b>98.90</b></td><td><b>173.09</b></td><td><b>2.24×</b></td></tr>
+</table>
+</div>
+<p class="caption">Table II：LIBERO 四套件平均成功率与 Jetson AGX Orin 上单动作块延迟；加速比按 Orin 延迟相对原模型计算。</p>
+<p>能耗同向下降：\(\pi_{0.5}\) 19.83 J→13.17 J（1.51×），X-VLA 10.73 J→3.51 J（3.06×）。真正的机制证据在消融的<strong>静态减步对比</strong>：固定 1 步虽把延迟压到 447.45 ms，成功率只有 97.05%；固定 5 步 677.56 ms 换 98.00%；随机 1–10 步 694.13 ms 换 98.65%。自适应 513.35 ms 拿到 99.45%，比 5 步<strong>又快又准</strong>。消融显示：去掉剪枝（-Pruning, +Adp）延迟 532.32 ms、成功率回 98.65%；去掉自适应（+PR, -Adp）延迟回 925.71 ms、成功率仍有 99.25%——<strong>延迟收益几乎全来自步长，剪枝主要保成功率</strong>。</p>
+<div class="wide">
+<table>
+<tr><th>\(\pi_{0.5}\)（Orin）</th><th>平均成功率 (%)</th><th>延迟 (ms)</th><th>能耗 (J)</th></tr>
+<tr><td>Baseline 10 步</td><td>98.65</td><td>958.54</td><td>19.83</td></tr>
+<tr><td>固定 1 步</td><td>97.05</td><td>447.45</td><td>11.43</td></tr>
+<tr><td>固定 5 步</td><td>98.00</td><td>677.56</td><td>15.31</td></tr>
+<tr><td>随机 1–10 步</td><td>98.65</td><td>694.13</td><td>15.49</td></tr>
+<tr><td><b>AdaVLA（自适应）</b></td><td><b>99.45</b></td><td><b>513.35</b></td><td><b>13.17</b></td></tr>
+</table>
+</div>
+<p class="caption">Table III：固定步数、随机步数与自适应步长的对比；三列分别为成功率、延迟、能耗，均在 Jetson AGX Orin 上测。</p>
+<p><strong>真机与轨迹分布。</strong>SO-ARM101 加 SmolVLA，四任务各 30 次，统一 \(C_{\text{th}}=0.075\)：806.73 ms→488.49 ms（1.65×），成功率 87.50%→90.00%，但 Task 3、4 分别降到 90.0% 与 80.0%。论文未给逐步数直方图，只用 LIBERO-Long 的 250 条轨迹（图 3）定性说明：多数样本直接跳到终点，步数集中在抓取、放置与失败恢复段。</p>
+<img class="figure" src="figures/fig2-trajectories.png" alt="π0.5 在 LIBERO-Long 上的流匹配轨迹二维投影，左为基线，右为 AdaVLA">
+<p class="caption">Figure 3(a)：\(\pi_{0.5}\) 在 LIBERO-Long 上 250 条流匹配轨迹的二维投影，左为基线、右为 AdaVLA；点由深到浅对应 \(\tau\in[0,1]\)，右图点更稀表示更多样本直接跳到终点。</p>
+<p><strong>这段数字不能怎么读。</strong>成功率在 A10 测、延迟与能耗在 Orin 测，两列不是同一次运行，不能拼成「A10 也 513 ms」；\(C_{\text{th}}\) 按模型各自网格搜，不是同一常数；自适应与固定步的平均 NFE 不同，属「同部署预算取舍」而非等 NFE 对比；总加速把步长与剪枝捆在一起，拆开看步长是主项、剪枝保精度。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 曲率打分只读速度场输出，任何显式 flow head 都能接：算 \(v_\tau,v_{\text{mid}}\)、比 \(C\)、分支，不改训练。② 2 NFE 换 2s 的记账方式让中点评估同时充当更新向量，不自付双倍前向。③ 单一阈值 \(C_{\text{th}}\) 把「延迟—成功率」压成一维旋钮，比逐层调参更好部署。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 近线性假设在桌面操控的接触段常不成立：夹爪闭合、物体滑移会制造速度场尖峰，恰是需要细则却被误判为直的地方。② 阈值跨模型不稳（0.15 对 0.002），说明 \(C\) 的绝对尺度依赖速度场量级，不是通用量。③ 成功率与延迟分设备测，真机只有 4 任务×30 次，统计力偏弱，Task 3/4 掉点不能当偶发。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>自适应让每个动作块的 NFE 不同，延迟方差随场景变；论文报每步标准差 19.12 ms（\(\pi_{0.5}\)）/21.06 ms（X-VLA），对需要固定控制周期的闭环仍是风险——最坏块会拖慢整条流水。曲率只是两点有限差，状态靠近 \(C_{\text{th}}\) 时估计噪声会让决策在「跳」与「缩」之间抖动，步数跳变又进一步放大延迟方差。与 action chunk 时域的关系论文没展开：步数省的是「生成一块」的成本，若执行时域 \(H\) 变短、块变多，单块节省可能被更频繁的生成抵消，需与 horizon-sampling、autohorizon 一起看总吞吐。</p>
+<p><strong>最小改造。</strong>在现有 flow 头上接步长控制器：每迭代算 \(v_\tau,v_{\text{mid}}\) 得 \(C\)，按 \(C_{\text{th}}\) 选「跳终点」或「缩步」；\(C_{\text{th}}\) 先用一次 profiling 的曲率分位数定，而非网格搜成功率。剪枝轴可先不做——消融里 -Pruning,+Adp 仍有 98.65%、532.32 ms，纯步长就拿到大部分延迟收益。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先量曲率分布。</b>在目标模型上跑一批 LIBERO episode，记录 \(C\) 的分位数；\(C_{\text{th}}\) 取让「低曲率直接跳」占比落在 30–60% 的值。验收：平均 NFE 降到 5 以下且成功率掉 ≤0.5 pp。</li>
+<li><b>打印每块 NFE 与延迟。</b>统计均值与标准差。验收：延迟标准差 ≤20 ms（对齐论文 19–21 ms），且没有单块超过基线 10 步的延迟。</li>
+<li><b>同平均 NFE 下 A/B。</b>把固定 k 步调到与自适应相同平均 NFE 再比成功率。验收：自适应 ≥ 固定步 1 pp，否则说明该场景曲率不够分化，收益不成立。</li>
+<li><b>接触段加护栏。</b>检测夹爪/接触状态，或给单次跳跃设上限（如最多跳 \((1-\tau)\le 0.5\)）。验收：真机抓取/放置段成功率不低于基线。</li>
+<li><b>与执行时域联合测。</b>在 2–3 个 chunk horizon 上重复。验收：端到端 Hz 提升与单块加速同向，不被生成频率抵消。</li>
+<li><b>剪枝轴按需开。</b>PR 相对固定剪枝率多花约 21 ms（513.35 对 492.00），只换 +0.1 pp。验收：PR 带来的成功率增益 ≥0.5 pp 再保留，否则退回固定剪枝率，既省 21 ms 又不丢剪枝本身的速度收益。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Sunghwan Han, Youngtae Han, Youngmin Yi, "AdaVLA: Adaptive Step Flow Matching for Training-free Acceleration of Vision-Language-Action Models", arXiv:2608.29208（2026 预印本，IEEE 会议模板）。数字取自 Table I（\(\pi_{0.5}\) 延迟剖面）、Table II（LIBERO 主结果）、Table III（消融与静态减步对比）、Table IV（SO-ARM101 真机）；方法公式取自第 IV 节 Method。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">返回专题四 · 动作头生成路径</a> · <a href="../horizon-sampling/index.html">Coupling Execution Horizon and Sampling Depth</a> · <a href="../autohorizon/index.html">VLA Knows Its Limits：自适应执行时域</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kinematic MeanFlow｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-9</div>
+<div class="eyebrow">Paper Deep Read · 一步生成：裸 MeanFlow 在动作场上为什么崩，拆成两段能救回多少</div>
+<h1>Kinematic MeanFlow: One-Step Action Generation Policy for Robotic Foundation Models</h1>
+<p>Jiawei Fan、Sifeng Wang、Anbang Yao（Intel Labs China）、Yuqing Hou（Midea AI Research）· ICLR 2027 预印本｜<a href="https://arxiv.org/abs/2610.00864">arXiv</a> · <a href="https://github.com/IntelChina-AI/K-MF">代码（宣称开源）</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">没换采样器、没蒸馏，只改 MeanFlow 里「对时间求导」的估法：跨整段的一次估计，换成跨两段、在中间时刻再锚一次。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>MeanFlow 那套「学平均速度、一步直出」搬到 RFM 上直接失败：两步只到 87.0%，一步 Fail。K-MF 只在中间时刻插一次导数估计，GR00T-N1.6 在 LIBERO 上一步 97.9%，略高于四步 flow matching 的 97.3%，动作头延迟降 67.5%–74.4%。但 0.6 pp 落在噪声内，真正的贡献是那条诊断曲线。</p>
+<dl>
+<dt>最小可复用件</dt><dd>诊断口径：按 \(\Delta t=0.05\) 算归一化 \(|\Delta\mathbf{u}|/\Delta t\)，看末段是否陡升；以及恒等式 \(\mathbf{u}_{t,r}=(1-\lambda)\mathbf{u}_{t,c}+\lambda\mathbf{u}_{c,r}\) 导出的两段导数目标，取 \(\lambda=0.5\) 时零新超参。</dd>
+<dt>主要风险</dt><dd>恒等式建立在 flow matching 的线性路径与恒定速度上，换 diffusion 头要重推；加速度曲线是 backbone 与数据集的属性，换模型必重测；训练比 flow matching 贵 33%。</dd>
+<dt>复现门槛</dt><dd>动作头时间嵌入要多一路 \(r\)，并跑通 JVP（<code>torch.func.jvp</code> 够用，不建反向图）。20K 微调 / 200K 从头，单机 8×H20。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>这篇的价值不是「一步能跑」，而是把「为什么一步跑不了」量化成一条可复现的曲线：RFM 速度场在末段（\(t\lt 0.3\)）局部加速度陡升到初值的 76 倍，而训练目标恰恰靠这个局部导数构造。</p>
+<p><strong>做了什么：</strong>用运动学恒等式把区间 \([r,t]\) 的平均速度写成两个子区间平均速度的凸组合，中间点 \(c=r+\lambda(t-r)\)；两段各用一次 MeanFlow 恒等式，一个跨整段的导数变成各管早段与末段的两项，且都锚在条件流路径上，互不继承误差。</p>
+<p><strong>换来什么：</strong>NFE 从 4（GR00T）或 10（SimVLA-S）压到 1，LIBERO 平均 97.9% / 95.1%，不低于多步基线；动作头延迟降 67.5%–74.4%，端到端降 30.3%–54.9%。<strong>代价：</strong>训练时间比 flow matching 多 33% / 27%，不需要 MeanFlow 的渐进时间步课程，但要多一路时间嵌入和两次 JVP。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>去噪步数</strong>，这是全文唯一改动的量；部分命中<strong>生成路径</strong>——它不像 Rectified Flow 那样回归直线，只改导数怎么估，路径仍是条件插值 \(\mathbf{z}_t=(1-t)\mathbf{a}+t\mathbf{\epsilon}\)。</p>
+<div class="flowline"><span class="part">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span>条件与先验</span><span>动作接口</span><span>评测</span></div>
+<p>上游假设：backbone 已给出 \(\mathbf{o}_n\)，动作头是 transformer + flow matching，时间步是加性嵌入因而能再塞一路 \(r\)。它<strong>不动执行时域</strong>——一次前向仍输出同一长度的动作块，可与 A 模块的两个旋钮叠。</p>
+<div class="wide">
+<table>
+<tr><th>项</th><th>内容</th></tr>
+<tr><td>信号</td><td>区间平均速度 \(\mathbf{u}(\mathbf{z}_t,r,t)\)，由 \(\mathbf{o}\)、\(\mathbf{s}\) 与两个时间点决定</td></tr>
+<tr><td>预算或步数</td><td>推理 NFE = 1（基线 4 或 10）；训练 20K / 200K 迭代</td></tr>
+<tr><td>训练是否可免</td><td>不可免：从头训或在已训权重上继续训；推理侧无教师、无蒸馏</td></tr>
+<tr><td>在线性</td><td>完全因果：单次前向只用当前帧的 \(\mathbf{o},\mathbf{s}\) 与一个噪声样本，不读历史、不积分</td></tr>
+</table>
+</div>
+
+<h2 id="problem">3 问题与动机</h2>
+<p><strong>MeanFlow 是什么。</strong>flow matching 学瞬时速度 \(\mathbf{v}_t=\mathbf{\epsilon}-\mathbf{a}\)；MeanFlow 改学区间平均速度 \(\mathbf{u}(\mathbf{z}_t,r,t)=\frac{1}{t-r}\int_r^t\mathbf{v}(\mathbf{z}_\tau,\tau)\,d\tau\)。积分太贵，于是用恒等式 \(\mathbf{u}=\mathbf{v}_t-(t-r)\frac{d}{dt}\mathbf{u}\) 把目标改成在 \(t\) 处局部可算：训练时拿模型自己的导数构造 stop-gradient 目标（自举），推理时把 \(t=1,r=0\) 代进去就一步出结果。</p>
+<p><strong>诊断一：末段局部加速度陡升。</strong>在 \(\Delta t=0.05\) 窗口上算 \(|\Delta\mathbf{u}|/\Delta t\)，按各域 \(t=1\) 处的初值归一：图像侧（DiT-B/2, ImageNet）整条曲线贴在 1 附近、阴影极窄；动作侧（SimVLA-S, LIBERO）在 \(t\gt 0.3\) 平稳，进入 \(t\lt 0.3\) 后指数抬升，末段达初值的 <strong>76 倍</strong>。这直接否定了 MeanFlow 的核心假设——末段的 \(d\mathbf{u}/dt\) 无法由局部观测外推。</p>
+<img class="figure" src="figures/fig2-acceleration.png" alt="图像生成与动作生成的平均速度增量率随去噪时刻变化的对比曲线">
+<p class="caption">Figure 1(a)：纵轴为按各域初值归一后的相对 \(|\Delta\mathbf{u}|/\Delta t\)，横轴为去噪时刻 \(t\)（从 1 指向 0）。图像侧全程贴近 1，动作侧在 \(t\lt 0.3\) 后陡升至约 76 倍，阴影为 1.5-IQR 区间。</p>
+<p><strong>诊断二：样本间离散随去噪推进变宽。</strong>动作侧的阴影从 \(t\approx 0.6\) 起持续张开，末段带宽急剧展开。离散度还与任务多样性正相关：Fractal（87K 轨迹、599 任务）明显宽于 LIBERO（2K、40 任务）。附录的量化更硬：在 \(\mathbf{z}_t\) 加 1% 扰动，末段 \(\frac{d\mathbf{u}}{dt}\) 的误差被放大到约 <strong>120 倍</strong>，扰动加得越晚（\(t\lt 0.6\)）放大越弱。</p>
+<p><strong>后果。</strong>两条合成一个正反馈：末段导数估不准 → 自举目标带错 → 下一轮更差，损失曲面长满尖刺。pilot 把链条走完：MeanFlow 加梯度裁剪后 20K 两步仍失败，再加渐进时间步采样只到 6.5%，60K 到 87.0%、80K 回落 84.5%，一步始终 Fail。反直觉之处也在此：RFM 前期路径近乎笔直、4 步就够，难的是把变化集中的末段压到 1 步。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-method.png" alt="MeanFlow 与 K-MF 的对照：速度场诊断、单区间导数估计与两段解耦导数估计">
+<p class="caption">Figure 2：左侧为 RFM 速度场的局部加速度随去噪推进的走势，前段平稳、末段陡升；上支 MeanFlow 只估一个跨整段的导数，误差放大后自举环崩塌；下支 K-MF 在中间时刻 \(c\) 插入第二次估计，两段导数分掌前后段。</p>
+
+<h3>4.1 输入、时间表征与条件路径</h3>
+<p>输入是观测与指令编码出的 \(\mathbf{o}\)、本体状态 \(\mathbf{s}\)、目标动作块 \(\mathbf{a}\)、同维噪声 \(\mathbf{\epsilon}\)。条件插值按原文写成 \(\mathbf{z}_t=(1-t)\mathbf{a}+t\mathbf{\epsilon}\)（本页 \(t=1\) 是纯噪声），所以 \(\mathbf{v}_t=\mathbf{\epsilon}-\mathbf{a}\) 沿整条路径恒定。策略 \(\pi_\theta(\mathbf{z}_t,r,t\mid\mathbf{o},\mathbf{s})\) 输出的是<em>区间</em>平均速度，比 flow matching 多一个时间参数；给 \(r\) 加一个嵌入层再与 \(t\) 的相加，是全部结构改动。</p>
+<p>一个决定成败的细节：训练时第二个状态也沿<strong>条件</strong>路径构造，\(\mathbf{z}_c=(1-c)\mathbf{a}+c\mathbf{\epsilon}\)，而不是用模型预测的边际路径从 \(\mathbf{z}_t\) 推过去。若 \(\mathbf{z}_c\) 依赖模型对 \(\mathbf{u}_{t,c}\) 的估计，第一段误差会先污染中间状态、再污染第二段导数，自举环重新串联；锚在训练数据上则两段互不继承误差，还能并行算——这才是 decoupling 的含义。</p>
+
+<h3>4.2 关键机制：把 \(d\mathbf{u}/dt\) 拆成两段</h3>
+<p>出发点是精确的运动学恒等式（偏差只来自「怎么估」）。对任意 \(c\in(r,t)\)：</p>
+\[ \mathbf{u}(\mathbf{z}_t,r,t)=\frac{1}{t-r}\Big[\int_c^t\mathbf{v}\,d\tau+\int_r^c\mathbf{v}\,d\tau\Big]=(1-\lambda)\mathbf{u}(\mathbf{z}_t,c,t)+\lambda\mathbf{u}(\mathbf{z}_c,r,c),\quad \lambda=\frac{c-r}{t-r} \]
+<p>把 \(\mathbf{u}=\mathbf{v}-(t-r)\frac{d}{dt}\mathbf{u}\) 分别作用到两段，再代入同路径上 \(\mathbf{v}_t=\mathbf{v}_c=\mathbf{\epsilon}-\mathbf{a}\)，第一项凸组合塌回单点速度，损失目标变成</p>
+\[ \mathbf{u}_{\text{K-MF}}=\mathbf{v}_t-(t-r)\Big[(1-\lambda)^2\operatorname{sg}\Big(\frac{d\pi_\theta(\mathbf{z}_t,c,t)}{dt}\Big)+\lambda^2\operatorname{sg}\Big(\frac{d\pi_\theta(\mathbf{z}_c,r,c)}{dc}\Big)\Big] \]
+<p>损失仍是 \(\mathcal{L}=\mathbb{E}\|\pi_\theta(\mathbf{z}_t,r,t\mid\mathbf{o},\mathbf{s})-\mathbf{u}_{\text{K-MF}}\|_2^2\)，只更新 \(\theta\)，两个导数项被 stop-gradient 锁住。两个权重之和在 \(\lambda=0.5\) 时最小。</p>
+<p>治两条诊断的机理：<strong>(1)</strong> 第一项只在 \([c,t]\) 上求导，早段加速度平稳、区间又窄，估得稳；<strong>(2)</strong> 第二项单独承担末段修正，不再用一个跨整段的导数同时拟合前段平缓与末段陡升；<strong>(3)</strong> 在 \(c\) 多估一次等于插了个锚点，误差从「沿整段乘性放大」变为「两段加性叠加」，附录的 120 倍实验即其量化依据。</p>
+
+<h3>4.3 锚点 \(c\) 怎么取：三种策略与可学习生成器</h3>
+<p><strong>随机</strong> \(\lambda\sim\mathcal{U}(0,1)\)：覆盖所有切分，95.3% 最差——说明收益不来自切分多样性，反被方差拖累。<strong>固定中点</strong> \(\lambda=0.5\)：消除切分方差、两段监督均衡，97.6%，零新超参，最值得先试。<strong>可学习</strong> \(\lambda=G_\phi(t,r)\)：三层 MLP（\(2\to128\to128\to1\)，SiLU + Sigmoid），97.9%。生成器目标</p>
+\[ \mathcal{L}_{\text{gen}}(\phi)=\mathbb{E}\Big[\omega\big\|\operatorname{sg}(\pi_\theta(\mathbf{z}_t,r,t))-\mathbf{u}_{\text{K-MF}}(\lambda)\big\|_2^2\Big],\quad \omega=1+\gamma e^{-1/(\|\Delta\mathbf{u}\|_2+\epsilon)} \]
+<p>\(\Delta\mathbf{u}\) 是解耦估计与整体估计之差，\(\epsilon=10^{-6}\)，\(\gamma\) 从 \(-0.5\) 线性升到 \(0.5\)：前段 \(\omega\lt1\)，差异越大惩罚越轻，鼓励 \(\lambda\) 挪到能纠错的位置；后段 \(\omega\gt1\)，反过来压回整体估计。总损失 \(\mathcal{L}=\mathcal{L}_{\text{K-MF}}+\alpha\mathcal{L}_{\text{gen}}\)，\(\alpha=0.1\)（消融 0→97.6、0.5→97.6、1.0→97.3），\(\mathcal{L}_{\text{gen}}\) 只更新 \(\phi\)。学出来的 \(\lambda\) 收敛到约 0.48、与区间宽度强相关，接近中点加微调，这也解释中点版只落后 0.3 pp。</p>
+
+<h3>4.4 训练与推理：两次 JVP，一次前向</h3>
+<p>导数用 JVP 拿：网络雅可比 \([\nabla_{\mathbf{z}}\pi_\theta,\partial_r\pi_\theta,\partial_t\pi_\theta]\) 乘切向 \([\mathbf{v}_t,0,1]^\top\)，即沿「状态按 \(\mathbf{v}\) 走、\(r\) 不动、\(t\) 走一步」求方向导数。前向模式不建反向图，每次 JVP 都在单次前向内完成，显存不会因此膨胀。两个导数独立又都在 stop-gradient 下，于是把 \(\mathbf{z}_t\) 与 \(\mathbf{z}_c\) 沿 batch 维拼起来，用 \([c,r]\) 与 \([t,c]\) 两组时间、切向 \([\mathbf{v},\mathbf{v}]\) 一次算完——这是训练只涨 33% 而非翻倍的关键。</p>
+<p>MeanFlow 在 RFM 上必须配渐进时间步采样（flow ratio 0→0.5、gap scale 0→1）才能起步；K-MF 不需要课程，20K 迭代直接收敛，因为第一段导数本就只在窄区间取值。推理只有一行 \(\hat{\mathbf{a}}=\mathbf{\epsilon}-\pi_\theta(\mathbf{\epsilon},0,1\mid\mathbf{o},\mathbf{s})\)，无积分、无调度、\(G_\phi\) 不参与。20K 迭代的训练代价：GR00T 9.4 / 11.0 / 12.5 小时（FM / MF / K-MF），峰值显存 35.6 / 52.4 / 53.7 GB。</p>
+
+<h3>4.5 失效条件</h3>
+<p>诊断窗口 \(\Delta t=0.05\) 是超参，曲线形状随它变；推导依赖线性插值路径与恒定速度，diffusion 头没有这条恒等式；两个导数共享一个 \(\pi_\theta\)，容量不足时 \((1-\lambda)^2\) 会把容量偏向第一段。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>两个 RFM：GR00T-N1.6（3B，微调）与 SimVLA-S（0.6B，从头训）。LIBERO 四套各 10 任务，GR00T 每套 200 rollouts、SimVLA 500；SimplerEnv 评 Fractal（87K 轨迹）与 BridgeData V2（53K），另加 COMPASS 的 658 条点导航。单机 8×H20、bf16。</p>
+<div class="wide">
+<table>
+<tr><th>模型 / 方法</th><th>迭代</th><th>NFE</th><th>Spatial</th><th>Object</th><th>Goal</th><th>Long</th><th>平均</th></tr>
+<tr><td>GR00T-N1.6 · Flow Matching</td><td>20K</td><td>4</td><td>97.5</td><td>98.5</td><td><b>98.5</b></td><td><b>94.5</b></td><td>97.3</td></tr>
+<tr><td>GR00T-N1.6 · MeanFlow*</td><td>60K</td><td>2</td><td>96.5</td><td>99.0</td><td>95.5</td><td>87.0</td><td>94.5</td></tr>
+<tr><td>GR00T-N1.6 · K-MF</td><td>20K</td><td>1</td><td><b>99.5</b></td><td><b>99.5</b></td><td>98.0</td><td><b>94.5</b></td><td><b>97.9</b></td></tr>
+<tr><td>SimVLA-S · Flow Matching</td><td>200K</td><td>10</td><td><b>97.0</b></td><td>97.4</td><td>98.0</td><td>84.2</td><td>94.2</td></tr>
+<tr><td>SimVLA-S · MeanFlow*</td><td>200K</td><td>2</td><td>95.8</td><td>97.2</td><td>97.8</td><td>84.0</td><td>93.7</td></tr>
+<tr><td>SimVLA-S · K-MF</td><td>200K</td><td>1</td><td>96.4</td><td><b>97.8</b></td><td><b>98.4</b></td><td><b>87.8</b></td><td><b>95.1</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 1：LIBERO 成功率（%）。* 表示 MeanFlow 用了梯度裁剪 + 渐进时间步采样的加长配方（60K 迭代），其余为常规配方。</p>
+<p>pilot 的 20K 预算下更能说明问题：\(\alpha\)-Flow 两步 94.0%、一步 84.5%；MVP 两步 82.0%、一步失败；K-MF 一步 94.5%——「MeanFlow 变体挪到 RFM」的失败不是个例。跨基准平均 Fractal 73.9→78.4、BridgeData V2 58.4→59.9、点导航 73.8→74.0，增益随数据规模放大，与「离散越宽越需要锚点」同向。</p>
+<div class="wide">
+<table>
+<tr><th>模式 / 平台</th><th>动作头 · FM</th><th>动作头 · K-MF</th><th>端到端 · FM</th><th>端到端 · K-MF</th></tr>
+<tr><td>eager / L40</td><td>109.3</td><td>28.0（−74.4%）</td><td>149.6</td><td>67.4（−54.9%）</td></tr>
+<tr><td>compile / L40</td><td>19.1</td><td>6.2（−67.5%）</td><td>44.2</td><td>30.8（−30.3%）</td></tr>
+<tr><td>eager / Jetson Orin</td><td>236.5</td><td>63.6（−73.1%）</td><td>390.3</td><td>219.8（−43.7%）</td></tr>
+<tr><td>compile / Jetson Orin</td><td>82.8</td><td>23.3（−71.9%）</td><td>162.9</td><td>102.8（−36.9%）</td></tr>
+</table>
+</div>
+<p class="caption">Table 2：GR00T-N1.6 推理延迟（ms），括号内为相对 flow matching 的降幅。</p>
+<p><strong>这段数字不能怎么读。</strong>97.9 与 97.3 差 0.6 pp，单 suite 有正有负（Goal 98.0 对 98.5、Long 打平），只能说「一步没掉」，不能说「一步更准」；SimVLA-S 同理。延迟必须说明测的是哪一段：动作头降 67%–74%，端到端在 compile 下只降 30.3%，因为 backbone 占了 43%–73%。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 诊断口径（\(\Delta t\) 固定、按初值归一、1.5-IQR 画带）几行代码可复现，结论直接决定要不要上这个方向。② 拆法：把「难估的长区间导数」换成「两个短区间导数 + 一个锚点」，且锚点必须落在数据构造的路径上而非模型预测的路径上——这条判断比公式更易被忽略。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「加速度曲线是 RFM 共性」只在两个 flow matching 头、三类桌面数据上验证，换 diffusion 头或全身控制无证据。② 增益依赖数据规模：LIBERO 的 +0.6 pp 属噪声，Fractal 的 +4.5 pp 才像真收益。③ 可学习 \(\lambda\) 只多 0.3 pp 却多两个超参与一个 MLP，防窄区间退化的边界约束也只在脚注一句带过。</p>
+</div>
+</div>
+<p><strong>最小改造：先测，再决定要不要上。</strong>先做诊断（4K 样本、\(\Delta t=0.05\)、1.5-IQR 带），步骤见第 7 节。判据：末段/初值在 10 倍内不必改；超过 50 倍且离散带同时张开，才值得付这份训练成本。第二步只上固定中点——零新超参、20K 迭代、97.6%；训练轨迹过 50K 再考虑 \(G_\phi\)。</p>
+<p><strong>风险。</strong>诊断量是模型属性而非任务属性，换 backbone 曲线可能整体平移。若动作头是 diffusion 或 flow-diffusion 混合，恒等式 \(\mathbf{u}=\mathbf{v}-(t-r)\dot{\mathbf{u}}\) 仍成立（只依赖 \(\mathbf{u}\) 的定义），但「同路径速度恒定」不成立，\((1-\lambda)\mathbf{v}_t+\lambda\mathbf{v}_c\) 不能塌回单点，损失要重写。一步生成对动作多模态的覆盖（取抓高度被平均）论文没测，成功率上未必显现，却会在接触密集任务上变成「看着成功、抓不牢」。</p>
+<p><strong>延迟与闭环。</strong>NFE=1 的好处不只是快：耗时方差消失，控制周期更可预测；代价是失去「多算几步换精度」的退路；它与 AdaVLA 那类自适应步数方法方向相反，要结合就得让 \(\pi_\theta\) 同时支持 \((1,0)\) 与其他区间，论文未验证。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先画诊断曲线。</b>4K 样本算归一化 \(|\Delta\mathbf{u}|/\Delta t\) 并画 1.5-IQR 带；验收：末段/初值 \(\lt 10\) 放弃本方法，\(\gt 50\) 才进下一步。</li>
+<li><b>只上固定中点。</b>\(\lambda=0.5\)、20K 迭代、不加 \(G_\phi\)；验收：一步成功率与 4 步 flow matching 差 \(\le1\) pp，训练 \(\le1.4\times\)。</li>
+<li><b>JVP 沿 batch 拼。</b>\(\mathbf{z}_t,\mathbf{z}_c\) 拼成 \(2B\)，时间 \([c,r]\) 与 \([t,c]\)、切向 \([\mathbf{v},\mathbf{v}]\)；验收：单步耗时 \(\le1.35\times\)、显存 \(\le1.05\times\)。</li>
+<li><b>换数据先看离散带。</b>在目标数据上重画，记录带宽与任务数关系；验收：带宽超 LIBERO 两倍则直接上可学习 \(\lambda\)。</li>
+<li><b>延迟分两段报。</b>动作头与端到端分开测，注明平台与 compile；验收：动作头降幅 \(\ge60\%\)，端到端按 backbone 占比折算后与 30%–55% 同量级。</li>
+<li><b>测时序一致性。</b>连续 20 步测相邻动作块拼接处的速度突变；验收：不高于 4 步基线。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Jiawei Fan, Sifeng Wang, Yuqing Hou, Anbang Yao, "Kinematic MeanFlow: One-Step Action Generation Policy for Robotic Foundation Models", arXiv:2610.00864（ICLR 2027 预印本）。数字取自 Table 1（MeanFlow 配方与 K-MF 对照）、Table 2（LIBERO 两个训练范式）、Table 3（跨基准跨形态）、Table 4(a)(b)（延迟与训练开销）、Table 5（\(c\) 策略消融）；动力学取自 Figure 1、Figure 3 与附录 Figure A4；公式取自第 3 节 (1)–(7)。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏一步生成</a> · <a href="../soar/index.html">SOAR · 时序结构引导的一步动作</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

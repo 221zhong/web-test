@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChunkTrust｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-5</div>
+<div class="eyebrow">Paper Deep Read · 把执行时域当隐变量：只用动作专家自己的两个统计量</div>
+<h1>ChunkTrust: Adapting Execution Horizons for Robot Policies with Action-Expert Evidence</h1>
+<p>Fanding Huang、Jingyan Jiang、Shifeng Bao 等 16 人（清华大学、中国人民大学、深圳技术大学等）· arXiv 预印本（ICLR 2027 模板）｜<a href="https://arxiv.org/abs/2609.39754">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没动生成器：只在每次重规划时给候选前缀打两个分——生成过程中速度场沿动作轴的频谱漂移，以及前缀拼上已执行动作后速度是否均匀——再把这分数折进一个会遗忘的 Beta 后验，取整成 K。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>免训练的 AHS 把执行时域当隐变量，用两个动作专家内生统计量给候选前缀打分，再经 Beta 后验与期望取整选出 \(K_t\)。50 任务 \(\pi_{0.5}\) 上 56.70% → 63.50%（+6.80 pp），RoboCasa 的 Qwen3GR00T 47.83% → 57.50%（+9.67 pp），每次重规划只多 0.67–3.45 ms。它不训练选择器，但必须能读到采样器每步的速度场。</p>
+<dl>
+<dt>最小可复用件</dt><dd>两个统计量（块内谱稳定性 \(z_{\mathrm{intra}}\)、跨块速度变异系数 \(u_{\mathrm{inter}}\)）加一条选择规则：\(q_{\mathrm{mix}}\) 乘 Thompson 采样，温度 softmax 后取期望取整。消融显示去掉 Beta 只损失 0.37 pp。</dd>
+<dt>主要风险</dt><dd>谱统计先零填充到 \(H\) 再 FFT，候选长度与频谱内容混在一起；两项都在候选集内 min-max，跨重规划不可比，却仍写进同一 Beta 状态；全程没有观测侧校验，平滑但已偏的预测会被判高可信。</dd>
+<dt>复现门槛</dt><dd>一个能记录 flow 各步速度场的钩子，加长度 \(W_h\) 的已执行动作缓冲；不必保存上一条 chunk 的中间量。超参齐全（\(H=50\)、\(\mathcal K=\{10,20,30,40,50\}\)、\(W_h=60\)、\(\alpha=\beta=4\)），单张 4090 可跑。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p>作者把「执行几个动作再重规划」写成对候选前缀的推断，而不是全局超参。<strong>判定：</strong>这是本模块最轻的一档改造——不改生成、不改权重、不训练选择器，只读动作专家已有的中间量。</p>
+<p><strong>两个证据都取自动作专家。</strong>块内谱稳定性看生成过程中速度前缀沿<em>动作轴</em>的频谱是否漂移；跨块连续性看前缀拼上已执行历史后，相邻步长的变异系数。</p>
+<p><strong>合成规则不是阈值，也不是最长前缀。</strong>两项加权成 \(q_{\mathrm{mix}}\)，乘 Beta 后验的 Thompson 采样，经温度 softmax 求期望再取整，可选出非网格的 \(K_t\)。</p>
+<p><strong>换来什么：</strong>同权重下 50 任务 \(\pi_{0.5}\) 从 56.70% 到 63.50%，真机四任务过程分 50.4% 到 57.5%。<strong>代价：</strong>调用数上升（4.22 → 8.36 次/回合），证据无外部校验。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个环节里主命中<strong>执行时域</strong>：它不决定几步去噪，只决定生成完的 50 步里执行前几步。<strong>生成路径</strong>只被读取（速度场）；<strong>条件与先验</strong>部分涉及，可选的 QHA 学一个上下文先验；<strong>评测</strong>部分涉及，因为它把时域与异步执行放在一起测。</p>
+<div class="flowline"><span class="part">生成路径</span><span>去噪步数</span><span class="on">执行时域</span><span class="part">条件与先验</span><span>动作接口</span><span class="part">评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>块内谱稳定性</td><td>高频占比的 RMS 偏差</td><td>每候选 \(T\) 次 FFT</td><td>免</td><td>因果</td></tr>
+<tr><td>跨块连续性</td><td>步长的变异系数</td><td>\(W_h=60\) / 20</td><td>免</td><td>因果</td></tr>
+<tr><td>Beta 可靠度</td><td>每候选一对计数</td><td>每回合重置 (1,1)</td><td>免</td><td>回合内</td></tr>
+<tr><td>QHA 先验</td><td>\(H\) 维分布</td><td>8 个 query</td><td>否</td><td>部署后冻结</td></tr>
+</table>
+</div>
+<p>它假设上游给出长度 \(H\) 的动作块与逐级速度场，下游允许变长前缀；不碰采样深度，不做条件重解码，只改「执行到第几步」。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>固定 \(K\) 的脆弱性有两面：往长里选，一块 50 步执行完，观测已经变旧，可能错过接触瞬间；往短里选，动作连贯性被打断，每回合还要多问模型几次。这种取舍<strong>在一条轨迹内部就会翻转</strong>——自由空间接近段可以长开环，接触与精细搬运段必须提前重规划。所以最优 \(K\) 不是任务级常数，而是相位级变量。</p>
+<p>已有的自适应 chunking 从注意力结构、动作熵、跨时域一致性或去噪轨迹取信号，也有工作直接学「何时重规划」。作者指出一个缺口：<strong>内部自洽的预测仍可能与已执行运动不兼容</strong>——模型可以稳定地生成与当前速度冲突的动作。于是证据拆成互补两项：生成稳不稳、接上历史顺不顺。</p>
+<p>可证伪的假设是：单次重规划的证据有噪声，但相位结构会在回合内重复，因此需要带遗忘的记忆而非一次性阈值。它在固定桌面、单一指令下大概成立；换相机或光照、多指令切换时没有证据。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig3-overview.png" alt="ChunkTrust 总览：左侧流式策略与动作块，中部双证据提取，右侧 AHS 选择器，底部 QHA 适配器">
+<p class="caption">Figure 3：上部从冻结策略的动作块与速度场提取跨块连续性、块内谱稳定性两路证据，送入 AHS 的候选打分、Beta 状态与选择分布；下部 QHA 用交叉注意力学一个稠密时域先验。</p>
+
+<h3>4.1 输入、候选集与轨迹记录</h3>
+<p>一次带记录的策略调用返回 \((\hat{\mathbf A}_t,\mathcal F_t)=\pi_\theta(o_t,\mathbf x_t^{\mathrm{prop}},\ell)\)，其中 \(\hat{\mathbf A}_t\in\mathbb R^{H\times d_a}\) 是动作块，\(\mathcal F_t=\{\mathbf v_{t,\tau}\}_{\tau=0}^{T-1}\) 是采样过程中逐步的速度预测。执行历史记为 \(\mathcal H_t\)，长度 \(N_t\)。候选集是 \(\mathcal K\subseteq\{1,\dots,H\}\)，RoboTwin 的 \(\pi_0/\pi_{0.5}\) 用 \(\{10,20,30,40,50\}\)，RoboCasa 用 \(\{4,8,12,16\}\)。所有证据都对每个 \(k\in\mathcal K\) 单独算，选出的 \(K_t\) 是执行前缀长度。</p>
+<p>关键一点：记录速度场<strong>不改变动作</strong>，只是把采样器已算出的量留下来——这是「训练无关」的第一层含义。</p>
+
+<h3>4.2 证据一：块内谱稳定性（沿动作轴，不是沿去噪步）</h3>
+<p>对候选 \(k\)，先取其速度前缀 \(\mathbf v_{t,\tau,1:k,:}\)，<strong>零填充</strong>到长度 \(H\)，再沿动作时域轴做一维傅里叶变换，对每个动作维度 \(j\) 与非负频率 \(\omega\) 得到</p>
+\[ \widehat{\mathbf V}^{(k)}_{t,\tau}(\omega,j)=\operatorname{FFT}_{h}\!\left(\operatorname{Pad}_{H}(\mathbf v_{t,\tau,1:k,:})[:,j]\right)_{\omega}. \]
+<p>取频率网格前 \(c_{\mathrm{cut}}=0.25\) 以上的高频带 \(\Omega_{\mathrm{hi}}\)，算高频能量占比</p>
+\[ r_{\mathrm{hi},t,\tau}(k)=\frac{\sum_{\omega\in\Omega_{\mathrm{hi}}}\sum_{j}\left|\widehat{\mathbf V}^{(k)}_{t,\tau}(\omega,j)\right|^{2}}{\sum_{\omega\in\Omega}\sum_{j}\left|\widehat{\mathbf V}^{(k)}_{t,\tau}(\omega,j)\right|^{2}}. \]
+<p>以前 \(W_\tau=3\) 个采样步的均值 \(\bar r_{\mathrm{hi},t,0}(k)\) 为基线，用全部 \(T\) 步（含基线窗）的 RMS 偏差衡量「生成过程中频谱漂移了多少」：</p>
+\[ z_{\mathrm{intra},t}(k)=\left[\frac{1}{T}\sum_{\tau=0}^{T-1}\left(r_{\mathrm{hi},t,\tau}(k)-\bar r_{\mathrm{hi},t,0}(k)\right)^{2}\right]^{1/2}. \]
+<p>在 \(\mathcal K\) 内 min-max 归一化得 \(\tilde z\)，再取 \(q_{\mathrm{intra}}=\exp[-\alpha_{\mathrm{intra}}\tilde z]\)，\(\alpha_{\mathrm{intra}}=4\)。读法：候选前缀若在去噪中高频成分剧烈变化，说明模型对这段动作的形状还没拿定主意。</p>
+
+<h3>4.3 证据二：跨块连续性（拼接口的速度变异系数）</h3>
+<p>把历史的后缀与候选前缀拼成一条窗口轨迹</p>
+\[ \mathbf S_t^{(k)}=\left[\operatorname{Suffix}_{(W_h-k)_+}(\mathcal H_t),\hat{\mathbf a}_{t,1},\dots,\hat{\mathbf a}_{t,k}\right], \]
+<p>记相邻点距离 \(\delta_i^{(k)}=\lVert\mathbf S_{t,i+1}^{(k)}-\mathbf S_{t,i}^{(k)}\rVert_2\)，取</p>
+\[ u_{\mathrm{inter},t}(k)=\operatorname{Std}\big(\{\delta_i^{(k)}\}\big)\big/\operatorname{Mean}\big(\{\delta_i^{(k)}\}\big), \]
+<p>同样 min-max 后取 \(q_{\mathrm{inter}}=\exp[-\beta_{\mathrm{inter}}\tilde u]\)，\(\beta_{\mathrm{inter}}=4\)。<strong>注意它不是「同一时刻两次推理的动作差」</strong>，而是整条拼接轨迹上速度剖面的不均匀度：接缝处的跳变、以及走走停停，都会抬高变异系数。论文自称 proxy，不是物理一致性度量。</p>
+
+<h3>4.4 融合与选择：加权、采样、取期望</h3>
+<p>两项先线性融合，\(\lambda=0.5\)，\(\lambda=0\) 与 \(1\) 分别退化为单证据消融：</p>
+\[ q_{\mathrm{mix},t}(k)=(1-\lambda)q_{\mathrm{intra},t}(k)+\lambda q_{\mathrm{inter},t}(k). \]
+<p>每个候选维护一对 Beta 计数，初始 \((a_0,b_0)=(1,1)\)，每回合重置。用 Thompson 采样把「历史可靠度」与「当前块质量」相乘：</p>
+\[ \hat\xi_t(k)\sim\operatorname{Beta}(a_t(k),b_t(k)),\qquad s_t(k)=\hat\xi_t(k)\,q_{\mathrm{mix},t}(k). \]
+<p>再经温度缩放与期望取整：</p>
+\[ \mu_t(k)\propto s_t(k)^{1/T_{\mathrm{sel}}},\qquad K_t=\operatorname{clip}_{[1,H_t^{\mathrm{avail}}]}\operatorname{round}\Big[\sum_{k\in\mathcal K}k\,\mu_t(k)\Big]. \]
+<p>以 \(\epsilon_{\mathrm{exp}}=0.05\) 的概率改为均匀采样。这一步最该看清：<strong>没有阈值，也没有「取满足条件的最长前缀」</strong>；它是 softmax 加权后四舍五入，会返回 27、33 这类非网格长度，代价是分布双峰时取整落在两峰之间。</p>
+<p>执行后得到软反馈 \(y_t=\sum_k\mu_t(k)q_{\mathrm{mix},t}(k)\)，用高斯核 \(w_t(k)\propto\exp[-(k-K_t)^2/2\sigma_K^2]\) 在邻近候选间分摊，再做指数遗忘：</p>
+\[ a_{t+1}=\rho_f a_t+\eta w_t y_t,\qquad b_{t+1}=\rho_f b_t+\eta w_t(1-y_t), \]
+<p>默认 \(\rho_f=0.99\)、\(\eta=1\)、\(\sigma_K=10\)、\(T_{\mathrm{sel}}=0.8\)（50 任务用 1.0）。遗忘项的作用是让接触相位切换后旧偏好能退场。</p>
+
+<h3>4.5 训练无关的确切边界，以及 QHA 补的那一半</h3>
+<p>AHS 侧完全免训练：需要 (a) 采样器钩子，拿到 \(T\) 步、每步 \(H\times d_a\) 的速度；(b) 长度 \(W_h\) 的已执行动作缓冲；(c) 每候选 \(T\) 次长度 \(H\) 的 FFT。它<strong>不需要保存上一条 chunk 的速度场或中间激活</strong>，也不需要额外前向——两路证据都来自同一次调用。代价是每重规划 0.67 ms（\(|\mathcal K|=5\)）到 3.45 ms（\(|\mathcal K|=50\)），占策略推理的 0.70%–3.60%（基准重规划 95.83 ms）。</p>
+<p>QHA 则要训练：从上下文 token \(\mathbf C_t\) 与动作 latent \(\mathbf Z_t^A\) 预测稠密分布 \(p_\phi(K_t=h\mid\cdot)\)，8 个可学 query、\(d=256\)、一层 bridge 交叉注意力，教师是去掉 Beta 记忆的稠密证据 \(\mu_t^\star(h)\propto q_{\mathrm{mix},t}(h)^{1/T_{\mathrm{teach}}}\)，损失为</p>
+\[ \mathcal L_{\mathrm{QHA}}=\operatorname{KL}\big(\mu_t^\star\,\Vert\,p_\phi\big), \]
+<p>只更新适配器（10k 步，学习率 \(5\times10^{-5}\)），基座冻结。部署时 \(s_{\mathrm{eff},t}(h)=\hat\xi_t(h)\tilde q_{\mathrm{mix},t}(h)p_\phi(h)^{\gamma}\)，\(\gamma=1\)。所以「training-free」只覆盖 AHS；带 QHA 要多一个训练好的头，推理从 3.29 s/回合涨到 19.88 s。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>仿真用 RoboTwin2.0（50 任务，多任务 \(\pi_{0.5}\)，每任务每设定 20 次）与 RoboCasa GR1 Tabletop（24 任务，每任务 50 次）；真机是 AgileX COBOT Magic 双臂平台，四任务各 15 次。对比均固定同一份权重。</p>
+<div class="wide">
+<table>
+<tr><th>设定</th><th>Base</th><th>+AHS</th><th>Δ (pp)</th></tr>
+<tr><td>RoboTwin2.0 50 任务，\(\pi_{0.5}\) 多任务</td><td>56.70</td><td>63.50</td><td>+6.80</td></tr>
+<tr><td>RoboTwin2.0 8 任务，\(\pi_{0.5}\) 任务专训</td><td>29.63</td><td>36.25</td><td>+6.63</td></tr>
+<tr><td>RoboTwin2.0 8 任务，Fast-WAM</td><td>86.81</td><td>88.13</td><td>+1.31</td></tr>
+<tr><td>RoboCasa 24 任务，Qwen3GR00T</td><td>47.83</td><td>57.50</td><td>+9.67</td></tr>
+<tr><td>RoboCasa 24 任务，\(\pi_{0.5}\)</td><td>40.08</td><td>42.50</td><td>+2.42</td></tr>
+<tr><td>真机 4 任务，过程分</td><td>50.4</td><td>57.5</td><td>+7.1</td></tr>
+</table>
+</div>
+<p class="caption">Table 1：成功率（%）与归一化过程分，按基准与 backbone 分列，每行同 checkpoint。</p>
+<p>50 任务这行最硬：2,000 回合里 1,134 → 1,270 次成功，任务簇 bootstrap 95% 区间 \([3.75,\,9.95]\)；62/100 个格子保持同种子配对，这 1,240 对增益 +7.58 pp，区间 \([5.08,\,10.08]\)。50 个任务里仍有 9 个负向。</p>
+<img class="figure" src="figures/fig2-evidence.png" alt="两路证据与回合结果的关系：谱不稳定度、边界变异随候选 K 变化，以及双高风险下的失败率">
+<p class="caption">Figure 2：固定 \(K=H=50\) 的 1,600 个回合中，失败回合的块内谱不稳定度与跨块变异系数中位数更高；(c) 按两项风险的中位数切分，双高风险失败率 97.4%，双低 50.2%。</p>
+<div class="wide">
+<table>
+<tr><th>候选集</th><th>成功率 (%)</th><th>每重规划开销</th><th>占推理</th><th>调用/回合</th></tr>
+<tr><td>固定 K=50</td><td>22.00</td><td>—</td><td>—</td><td>4.22</td></tr>
+<tr><td>\(\mathcal K_5\)</td><td>33.00</td><td>0.67 ms</td><td>0.70%</td><td>8.36</td></tr>
+<tr><td>\(\mathcal K_{10}\)</td><td>32.50</td><td>—</td><td>1.05%</td><td>9.34</td></tr>
+<tr><td>\(\mathcal K_{50}\)</td><td>34.88</td><td>3.45 ms</td><td>3.60%</td><td>10.57</td></tr>
+</table>
+</div>
+<p class="caption">Table 3：四个 RoboTwin2.0 任务上的候选集扫描，成功率与调用数随 \(|\mathcal K|\) 变化。</p>
+<p>候选集 5 → 50 只多 1.88 pp，开销翻五倍，收益来自「有得选」而非「选得细」。消融（\(\pi_0\)，四任务）：intra 单独 14.50%、inter 单独 13.75%、双证据去后验 14.63%、完整 AHS 15.00%，Beta 只值 +0.37 pp。</p>
+<p><strong>这段数字不能怎么读。</strong>50 任务里 38 个格子因场景构建失败改用与结果无关的确定性回退身份，均值包含这部分；不同训练 regime 的绝对分不是同权重比较；表 2 的回合时间只算成功回合；跨 backbone、跨基准的 Δ 不可排名。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 把「执行多少」变成对候选前缀打分，任何输出动作块的策略都能套，不必改动作头。② 谱统计只要采样器钩子，不重训、不加参数。③ 期望取整允许非网格 \(K\)，比「阈值 + 最长前缀」少一个要标定的超参，也避免阈值抖动带来的长短跳变。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 零填充到 \(H\) 再 FFT，让 \(r_{\mathrm{hi}}\) 随 \(k\) 系统性变化，候选长度与谱内容混在一起；块内 min-max 只是重缩放，消不掉偏置。② 快速接近与接触瞬变本就含高频，谱惩罚偏向平滑但慢的轨迹。③ 变异系数除以平均步长，抓取停顿时分母趋零且无保护。④ 两项都是块内相对分，论文承认跨回合不可比，却仍作为 \(y_t\) 写进同一 Beta 状态。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>3.45 ms 相对 95.83 ms 可忽略；真正成本是调用数：选短 \(K\) 就得多问模型，50 任务上 8.00 → 14.50 次/回合，推理 0.97 → 1.55 s，但墙钟反而从 38.19 s 降到 36.83 s。更要紧的是决策只在重规划时刻做：<strong>证据都高但实际已偏</strong>——策略平滑、自信且与历史一致地错——会被判高可信并执行更长，系统没有观测侧信号能发现，只能等失败。这与用新观测校验前缀的方法（A3、PATCH）互补。</p>
+<p><strong>最小改造（两个统计量加一个截断规则）。</strong>不接 Beta、不做期望取整：算 \(q_{\mathrm{mix}}\) 后直接 \(K_t=\arg\max_k q_{\mathrm{mix},t}(k)\)。消融里双证据无后验 14.63% 对完整 15.00%，只差 0.37 pp；只留跨块变异系数（13.75%）仍能拿到大部分增益。验收：差 ≤1 pp，开销 ≤0.8 ms。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先接钩子并验证无副作用。</b>在 flow 采样器记录每步 \(\mathbf v_{t,\tau}\)，确认形状 \(H\times d_a\)、步数 \(T\)（\(\pi_0\) 为 10）。验收：同一观测重放两次，动作逐位相同。</li>
+<li><b>对齐候选与窗口。</b>RoboTwin 用 \(H=50\)、\(\mathcal K=\{10,20,30,40,50\}\)、\(W_h=60\)；RoboCasa 用 \(H=16\)、\(\mathcal K=\{4,8,12,16\}\)、\(W_h=20\)。验收：固定 \(K=50\) 复现四任务 22.0%。</li>
+<li><b>先查零填充偏差。</b>把同一条轨迹截到不同 \(k\) 再补零，画 \(r_{\mathrm{hi}}(k)\)。若随 \(k\) 单调，改为在前 \(k\) 点内做 FFT 或加窗。验收：秩相关 &lt; 0.3。</li>
+<li><b>给变异系数加分母保护。</b>平均步长低于阈值时退回绝对标准差，或令 \(\lambda=0\) 只用块内项。验收：抓取停顿段不出现 \(K\) 突降。</li>
+<li><b>先跑 argmax 版。</b>跳过 Beta 与期望取整，记录每步选中的 \(K\)。验收：与完整 AHS 差 ≤1 pp、开销 ≤0.8 ms；不达标再上后验。</li>
+<li><b>按相位标注 \(K\) 序列。</b>把回合切成接近/接触/搬运/放置，检查短 \(K\) 是否落在接触段。验收：接触段平均 \(K\) 低于接近段，否则说明证据没起作用。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Fanding Huang, Jingyan Jiang, Shifeng Bao 等 16 人, "ChunkTrust: Adapting Execution Horizons for Robot Policies with Action-Expert Evidence", arXiv:2609.39754（ICLR 2027 模板预印本）。数字取自 Table 1（跨基准汇总）、Table 3（候选集扫描）、Table 4（组件消融）、附录 50 任务全表与 §Runtime and Latency；方法公式取自第 3–4 节。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../pace/index.html">PACE · 相位感知的 chunk 执行</a> · <a href="../anyh/index.html">AnyH · 任意执行时域的统一策略</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

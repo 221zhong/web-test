@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Let It Be Simple｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-16</div>
+<div class="eyebrow">Paper Deep Read · 不改损失、不加蒸馏，只把训练时间步往噪声端挤</div>
+<h1>Let It Be Simple: One-Step Action Generation for Vision-Language-Action Models</h1>
+<p>Yitong Chen、Shiduo Zhang、Jingjing Gong、Xipeng Qiu（中国科学技术大学 / 上海创智学院 / 复旦大学）· arXiv 预印本（2026-06，ICLR 模板）｜<a href="https://arxiv.org/abs/2606.05737">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没有提出新的采样器：训练时把时间步 \(t\) 的采样密度在噪声端放大 \(\alpha\) 倍，推理时只算 \(t=0\) 的一个 Euler 点。剩下全篇都在解释为什么这件事在动作上成立、在图像上不成立。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>主张很窄也很硬：标准 flow matching 训出来的 VLA 本来就能一步走，把训练时间步分布偏向噪声端（\(\alpha=4\)）还能把残余差距抹平。LIBERO 四个套件一步 96.4 / 99.6 / 96.8 / 85.2，全部高于 uniform 10 步的 96.6 / 96.2 / 93.2 / 80.8。同样偏置在 CIFAR-10 上完全失效，作者归因于「条件强、目标紧凑」。</p>
+<dl>
+<dt>最小可复用件</dt><dd>一行调度 \(t=u/[1+(\alpha-1)(1-u)]\)（\(u\sim\mathcal{U}[0,1]\)，\(\alpha=4\)），配合一次 Euler \(x_1=x_0+v_\theta(x_0,0,c)\)。损失函数、网络结构、优化器都不动。</dd>
+<dt>主要风险</dt><dd>一份权重只服务一种步数：\(\alpha\) 越大 10 步越差（\(\alpha=8\) 时 Long 的 10 步从 63.4 掉到 22.6），所以「一步超过十步」里有相当一部分是十步被自己削弱。动作时域加到 \(H=40\) 时一步被十步反超。</dd>
+<dt>复现门槛</dt><dd>低，不需要蒸馏代码或教师模型；但要重训，且要接受 \(\alpha\) 与步数绑死、纯噪声训练会丢掉夹爪切换的相位边界。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p>论文只改采样：训练时让流时间 \(t\) 更常落在噪声端，推理时从纯噪声出发做一次 Euler 积分。<strong>换来的</strong>是 LIBERO 上一步解码与十步持平甚至更好（Tiny \(\alpha=4\) 四套件 96.4 / 99.6 / 96.8 / 85.2），全编码器版本一步 98.4 / 100.0 / 97.0 / 95.6 对十步 98.8 / 99.0 / 98.0 / 95.0；第三方 \(\pi_{0.5}\)、X-VLA 一步解码也基本无损，单次查询延迟降 1.5–3.4 倍。<strong>代价</strong>是偏置越强中间路径越糙，多步积分反而退化；动作时域变长后一步优势消失；纯噪声训练虽然成功率不差，却抹掉了谱断裂对应的物理相位边界。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>去噪步数</strong>：每查询积分步数从 10 压到 1，且不靠蒸馏。部分命中<strong>生成路径</strong>——改的不是 ODE 求解器，而是训练时路径取点的密度；以及<strong>条件与先验</strong>——全篇的解释框架是「条件能约束多少目标」，先验仍是标准高斯。</p>
+<div class="flowline"><span class="part">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span>动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>流时间 \(t\) 上的速度场</td><td>每次查询一条长度为 \(H\) 的动作块</td><td>1 次对 10 次 Euler</td><td>推理可免，训练不可免</td><td>完全因果：当前观测、指令、本体状态</td></tr>
+</table>
+</div>
+<p>对上游的假设很重：<strong>条件必须真的强</strong>。它默认视觉-语言主干已经把任务约束到近乎单峰的后验，动作头只负责把这份后验解码成轨迹；因此扩展前沿从动作解码挪到了条件构建。对下游只承诺一次前向，不承诺闭环稳定——评测仍是整块执行（\(r=10\)）。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>视觉生成把单步当成硬问题，是因为文本提示太稀疏：一条 caption 对应高维、多模态、彼此远离的目标分布，速度场在噪声端要承担巨大的条件方差，所以必须上 consistency、对抗蒸馏或 flow map。VLA 的条件是多视角图像、指令、本体状态三路同给，目标是 \(H\times 7\) 短轨迹——更像 image-to-text 而非 text-to-image：条件丰富、目标紧凑。</p>
+<p>把这句话变成可测的量，就是固定时间步的速度 MSE 曲线。图像侧是 U 形：\(t=0\) 附近误差并不低，中段见底，\(t\to 1\) 端再次爆炸（Figure 1，CIFAR-10，纯类别标签最低点在 \(t\approx 0.45\)）。VLA 侧是单调的：从 \(t=0\) 到 \(t=1\) 一路爬升，噪声端就是整条曲线的最低点（Figure 2，\(\pi_{0.5}\) on LIBERO，约 0.023 到 1.0）。</p>
+<img class="figure" src="figures/fig1-cifar-vloss.png" alt="CIFAR-10 上速度 MSE 随流时间 t 的曲线，类别标签条件下呈 U 形">
+<p class="caption">Figure 1：CIFAR-10 上固定时间步的速度 MSE 随 \(t\) 的变化；仅给类别标签时曲线在 \(t\approx0.45\) 见底、两端升高，加入 \(4\times4\) 与 \(8\times8\) 低分辨率上下文后整条曲线下移并趋平。</p>
+<p>这条曲线直接决定「训练样本该放哪」。VLA 的最难区不在噪声端，把采样密度推过去等于把梯度预算花在唯一还欠拟合的地方；图像在噪声端本就有高墙，往那里堆样本只会更糟——这正是同一操作在 CIFAR-10 上失败的原因（纯噪声训练在 MNIST 可行、在 CIFAR-10 完全失败）。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<h3>4.1 输入与条件</h3>
+<p>主干沿用 OpenPI：SigLIP 处理多相机观测，PaliGemma 把视觉与指令 token 融成前缀；约 32M 参数的双向 Transformer 动作头接收前缀、本体状态 \(s_t\)、流时间 \(t\) 与加噪动作 \(x_t\in\mathbb{R}^{H\times d_a}\)，输出速度 \(v_\theta(x_t,t,c)\)。\(H=10\)，物理动作维 7，补齐到 32 维但只有前 7 维进损失。Tiny 约 108.7M 激活参数用于扫描，Full 约 887.6M 看 scaling。动作头固定 4 层，加深到 8 层无收益——容量全压在条件侧：弱编码器换大解码器补不回来。</p>
+
+<h3>4.2 关键机制：端点风险为什么小</h3>
+<p>在线性插值路径 \(x_t=t x_1+(1-t)x_0\) 下，条件流匹配的损失有贝叶斯下界</p>
+\[ R_v(t,c)=\mathbb{E}\,\operatorname{Tr}\operatorname{Var}(x_1-x_0\mid x_t,c)=\frac{1}{(1-t)^2}\mathbb{E}\,\operatorname{Tr}\operatorname{Cov}(x_1\mid x_t,c). \]
+<p>在 \(t=0\) 处它退化成目标本身的条件离散度 \(R_v(0,c)=\operatorname{Tr}\operatorname{Cov}(x_1\mid c)\)；而最优速度场在端点恰好指向条件均值，\(v^*(x_0,0,c)=\mathbb{E}[x_1\mid c]-x_0\)。于是<strong>一次 Euler 步就是条件均值估计</strong>，误差上界正是 \(R_v(0,c)\)。一步能不能用，等价于问「条件把后验压得够不够紧」。高斯混合的例子给出闭式后验协方差，条件越强、模态越少，这一项越小。</p>
+<img class="figure" src="figures/fig2-vla-vloss.png" alt="π0.5 在 LIBERO 上速度 MSE 随流时间单调上升的曲线">
+<p class="caption">Figure 2：\(\pi_{0.5}\) 在 LIBERO 上的固定时间速度 MSE，从 \(t=0\) 的约 0.023 单调升到 \(t=1\) 的 1.0；噪声端是最容易回归的位置。</p>
+<p>标量风险只讲总量，几何侧再补一刀：把生成映射 \(\phi_1^\theta\) 对初始噪声的 Jacobian 记为 \(J=\nabla_{x_0}\phi_1^\theta\)，由高斯 Poincaré 不等式得 \(\operatorname{Tr}\operatorname{Cov}(x_1\mid c)\le\mathbb{E}\|J\|_F^2\)，再借 Herbst 论证升级成指数尾界</p>
+\[ \mathbb{P}\big(\|x_1-\mathbb{E}[x_1\mid c]\|_2\ge\sqrt{\mathbb{E}\|J\|_F^2}+\epsilon \,\big|\, c\big)\le\exp\!\big(-\epsilon^2/2L(c)^2\big). \]
+<p>只要映射整体收缩（\(\sigma_1(J)\le 1\)），目标就围绕条件均值次高斯集中。实测 \(\sigma_1\) 分布显示 VLA 策略几乎全落在 1 以下，图像流高出两到三个数量级（Figure 3）。这也解释了为什么直接回归（把先验换成可学习嵌入）更差：先验噪声提供的不是信息，而是让收缩映射有地方可收缩。</p>
+
+<h3>4.3 唯一改动：把 \(t\) 的采样密度推向噪声端</h3>
+<p>做法只有一行。设 \(u\sim\mathcal{U}[0,1]\)，训练时间步取</p>
+\[ t=\frac{u}{1+(\alpha-1)(1-u)},\qquad \alpha\ge 1. \]
+<p>\(\alpha=1\) 退化为均匀；\(\alpha>1\) 把质量推向 \(t\to0\)。在 \(u=0\) 处 \(dt/du=\alpha\)，即噪声端的样本密度被放大 \(\alpha\) 倍，而速度回归目标 \(x_1-x_0\) 与损失权重完全不变——论文反复强调「without altering the objective」。\(\alpha\to\infty\) 的极限就是纯噪声训练（只用 \(t=0\)）。</p>
+<p>一个容易漏的口径：OpenPI 的时间坐标与论文相反（\(t_{\mathrm{op}}=1-t\)），默认采样 \(t_{\mathrm{op}}\sim\mathrm{Beta}(1.5,1)\) 换成论文坐标已是 \(t\sim\mathrm{Beta}(1,1.5)\)——本身偏向噪声端。所以第三方 checkpoint 的「uniform 基线」并不真均匀。</p>
+
+<h3>4.4 训练与推理的差异，以及失效条件</h3>
+<p>训练侧只改采样器，推理侧只改步数：部署映射是 \(T_c(z)=z+v_\theta(z,0,c)\)，一次前向，无蒸馏、无教师、无一致性约束、无额外网络。关键在于推理只调用 \(t=0\) 这一点：偏置不是「让模型更懂噪声」，而是把样本从对一步无用的中间区搬到唯一被调用的端点，中间区样本对十步有用、对一步只是挤占容量。这也划出「简单」的边界——它没让多步解码变快，也没让旧 checkpoint 变快；第三方模型的一步结果是不重训直接换步数得到的，属于「本来就行」，而 \(\alpha\) 偏置必须重训才拿到。</p>
+<p><strong>失效条件有三条。</strong>其一，时域拉长：\(H\) 从 10 加到 20/30/40，一步系统性下滑，十步在 \(H\approx20\) 后反超。其二，条件削弱：去掉图像或腕部相机把 \(\sigma_1\) 推过 1，Long 掉到 31.8 / 53.2；去掉指令让 Goal 塌到 8.8；去掉本体状态则是「开环跟得准、闭环抓不住」（Long 2.0）。其三，偏置过头：\(\alpha=8\) 时十步 Long 只剩 22.6，纯噪声的 \(\sigma_1\) 轨迹全程嘈杂，夹爪切换的谱峰不再出现。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>LIBERO 结果用 Tiny 策略、\(H=10\)、每套件 500 episodes、整块执行 \(r=10\)，四套件分别报。下表是同一批权重下改训练调度的对照，差值相对 uniform 一步。</p>
+<div class="wide">
+<table>
+<tr><th>调度</th><th>步数</th><th>Spatial</th><th>Object</th><th>Goal</th><th>Long</th></tr>
+<tr><td>Uniform</td><td>10</td><td>96.6</td><td>96.2</td><td>93.2</td><td>80.8</td></tr>
+<tr><td>Uniform</td><td>1</td><td>88.8</td><td>92.8</td><td>90.2</td><td>70.2</td></tr>
+<tr><td>\(\alpha=4\)</td><td>1</td><td><b>96.4</b></td><td><b>99.6</b></td><td><b>96.8</b></td><td><b>85.2</b></td></tr>
+<tr><td>\(\alpha=4\)</td><td>10</td><td>93.4</td><td>96.8</td><td>91.4</td><td>63.4</td></tr>
+<tr><td>Pure-noise</td><td>1</td><td>96.0</td><td>97.8</td><td>96.2</td><td>72.8</td></tr>
+</table>
+</div>
+<p class="caption">Table：LIBERO 四套件成功率（%），Tiny、\(H=10\)、每套件 500 episodes；仅改训练时间步分布。</p>
+<p><strong>偏置强度的形状。</strong>一步成功率对 \(\alpha\) 不是单调的：uniform 88.8 → \(\alpha=3\) 95.8 → \(\alpha=4\) 96.4（峰值）→ \(\alpha=8\) 95.6 → 纯噪声 96.0，Long 的起伏最大（70.2 → 85.2 → 78.0 → 72.8）。分布偏移下更不稳：LIBERO-Plus 的 \(H=10\) 扫描（每套件约 2500 episodes）里 \(U=89.0\)、\(\alpha=2\) 最好 94.3、\(\alpha=3\) 反而掉到 80.7、\(\alpha=4\) 为 86.1、纯噪声 89.8——同一组超参换到扰动集上最优值就换了位置。</p>
+<p><strong>跨模型与基准。</strong>全编码器（\(\alpha=3\)）一步 98.4 / 100.0 / 97.0 / 95.6，对十步 98.8 / 99.0 / 98.0 / 95.0，四套件打平。第三方只换步数不重训：\(\pi_{0.5}\) 一步 99.4 / 99.4 / 98.8 / 95.6 对十步 99.0 / 99.4 / 98.0 / 94.2；X-VLA 在 SimplerEnv WidowX（每任务 24 episodes）平均 93.8 对 90.6。LIBERO-Plus 上 18 组配方一步平均高 5.4 pp；LIBERO-Pro 十六格、每格 500 episodes，一步 44.2% 对十步 43.5%。真机三任务各 15 trials：插电池 80.0 打平、封瓶盖 46.7 对 35.0、汉诺塔 40.0 对 50.0。延迟在单卡上降 1.5–3.4 倍，剩余时间条件前缀占 52–83%。</p>
+<img class="figure" src="figures/fig3-sigma1.png" alt="噪声到动作映射的最大奇异值分布，VLA 集中在 1 以下，图像模型高两到三个数量级">
+<p class="caption">Figure 3：噪声到动作映射 Jacobian 的最大奇异值 \(\sigma_1\) 分布；LIBERO 策略集中在 \(\sigma_1\le1\) 的收缩区，图像生成模型（latent MeanFlow、pMF）高两到三个数量级。</p>
+<p><strong>这段数字不能怎么读。</strong>一是「一步超过十步」不是纯加速红利：同一 \(\alpha\) 下十步也被削弱（Long 63.4 对 uniform 十步 80.8），干净比较是「一步对 uniform 十步」。二是真机每任务仅 15 trials，46.7 对 35.0 在一个标准差内。三是 LIBERO-Pro 的 44.2 是绝对水平，说明扰动下策略本身很弱，一步与十步接近只说明「没额外损失」。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 端点风险诊断：在固定 \(t\) 网格上算速度 MSE，训练前就能判断一个动作头适不适合单步。② 一行调度：改采样器、不改损失，可与任何 flow/diffusion 动作头叠加。③ 几何判据：\(\sigma_1<1\) 可离线量，能筛查「动作分布是否已被条件压紧」。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「条件够强」在开放桌面操控里常不成立：多物体、遮挡、指令歧义会同时削弱三路条件，\(\sigma_1\) 越过 1 时一步退化成条件均值，表现为动作平滑但抓不住。② 「目标紧凑」依赖短时域：\(H\ge20\) 一步优势消失，搬不到长 chunk 或轨迹级生成。③ 一份权重一种步数：想保留多步质量就得双 checkpoint 或按步数条件化，后者论文没做。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>1.5–3.4 倍只是模型前向，端到端还要加图像预处理与通信；一步之后条件前缀占 52–83%，继续压动作解码收益有限。闭环上更该警惕纯噪声训练：成功率不差，但谱断裂消失意味着夹爪开合不再由噪声端几何承载，需要精确接触时机的任务会先坏。这与「一步动作多样性塌缩」是一体两面——从 \(t=0\) 出发只剩一个确定性映射。</p>
+<p><strong>最小改造。</strong>只取调度：把训练 \(t\) 换成 \(t=u/[1+(\alpha-1)(1-u)]\)，\(\alpha\) 从 3 扫到 4，保留原多步推理做对照；验收看一步是否追平原十步、且十步掉幅不超过 2 pp。若十步明显退化，说明 \(\alpha\) 过头。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先画风险曲线。</b>用现成 checkpoint 在 25 个 \(t\in[0.001,0.999]\) 上算固定时间速度 MSE（64 组 context–noise 对）；若曲线在 \(t=0\) 不是最低，这篇的方法前提不成立，先别改调度。</li>
+<li><b>换算时间坐标。</b>确认框架用的是 \(t\) 还是 \(1-t\)；OpenPI 系默认 \(t_{\mathrm{op}}\sim\mathrm{Beta}(1.5,1)\) 已偏噪声端，直接套 \(\alpha=4\) 可能等于二次偏置。</li>
+<li><b>扫 \(\alpha\in\{2,3,4,6\}\)。</b>每个 \(\alpha\) 同时测一步与十步；验收：一步 ≥ 原十步，十步掉幅 ≤2 pp。\(\alpha=4\) 是论文峰值，不是通用峰值（LIBERO-Plus 上 \(\alpha=2\) 更好）。</li>
+<li><b>把时域当边界条件。</b>在 \(H=10\) 与 \(H=20\) 各训一版；若 \(H=20\) 一步已输给十步，就固定 \(H\le10\) 再谈单步，别指望调度能救长 chunk。</li>
+<li><b>单测条件消融。</b>分别去掉指令、本体状态、腕部相机各跑 50 episodes；若状态缺失时开环误差正常而成功率崩塌，说明起作用的是条件结构而非信息量，此时加条件比调 \(\alpha\) 有效。</li>
+<li><b>检查相位边界。</b>成功与失败 rollout 各取 20 次夹爪切换，看一步映射的 \(\sigma_1\) 峰值是否仍在切换前 2 步内（论文报 81%）；纯噪声训练后峰值会消失。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Yitong Chen, Shiduo Zhang, Jingjing Gong, Xipeng Qiu, "Let It Be Simple: One-Step Action Generation for Vision-Language-Action Models", arXiv:2606.05737（2026-06 预印本）。数字取自 Table 1（LIBERO 时间调度对照）、Table 2（全编码器）、Table 3（第三方 checkpoint on LIBERO）、Table 4（跨基准 SimplerEnv / CALVIN）、Table 5（真机双臂）、附录 LIBERO-Plus 全条件扫描表与 LIBERO-Pro 段落、第 4 节延迟分解；方法公式取自第 3 节 \(R_v(t,c)\) 与 4.1 节调度式。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四总览 · 动作头生成路径</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏一步化</a> · <a href="../rectified-flow/index.html">Rectified Flow · 流拉直</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

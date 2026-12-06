@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpatialVLA｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-18</div>
+<div class="eyebrow">Paper Deep Read · 空间表征：3D 先验进输入层，离散网格做动作头</div>
+<h1>SpatialVLA: Exploring Spatial Representations for Visual-Language-Action Model</h1>
+<p>Delin Qu、Haoming Song、Qizhi Chen、Dong Wang、Yuanqi Yao、Xinyi Ye、Yan Ding、Zhigang Wang、Jiayuan Gu、Bin Zhao、Xuelong Li（上海 AI Lab 等）· arXiv 预印本（2025-01）｜<a href="https://arxiv.org/abs/2501.15830">arXiv</a> · <a href="https://spatialvla.github.io">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没有改生成范式，只给 VLM 加了两件空间外设：视觉 token 加一份自车 3D 位置，连续动作换成三个按分布切开的网格索引。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>一进一出：输入侧用 ZoeDepth 反投影出每 patch 的自车 3D 坐标，经正弦编码与 MLP 加性叠加到 SigLIP token；输出侧把 7 维连续动作压成 3 个离散网格索引（\(V=8194\)）。SimplerEnv Google Robot 零样本 71.9% 视觉匹配 / 68.8% 变体聚合，比次优 RoboVLM 高 15.6 与 22.5 个百分点；LIBERO 平均 78.1%。代价是离散精度上限、深度依赖，以及与连续 flow 头不兼容。</p>
+<dl>
+<dt>最小可复用件</dt><dd>等概率分箱（按分布用 CDF/PPF 切 16/32/8 与 \(16^3\)）加三线性 token 初始化；Ego3D 是一个零初始化 MLP 的加性位置编码。两者都不改 VLM 骨架。</dd>
+<dt>主要风险</dt><dd>「免外参」仍要内参；ZoeDepth 每次动作 0.06 s 与 20 Hz（50 ms/步）算术冲突，论文未解释；无深度时四个精细任务从 72.7% 掉到 45.4%。</dd>
+<dt>复现门槛</dt><dd>1.1M 演示的预训练无法复刻，只能拿开源权重做后训练；三线性插值的邻域半径、推理采样策略、协方差拟合细节均未给出。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>SpatialVLA 不在动作头上做生成，而把空间拆成两半：观测侧把深度反投影成每 patch 的自车 3D 坐标，加到 SigLIP token 上；动作侧把连续 7 维动作压成 3 个离散网格索引。</p>
+<p><strong>做了什么：</strong>Ego3D 用 ZoeDepth 估深度、内参反投影，经正弦编码与 MLP 变成同维加性偏置；Adaptive Action Grids 按数据分布等概率切分，平移转极坐标后分 16×32×8 箱、旋转 \(16^3\) 箱，加 2 个夹爪 token，共 \(V=8194\)。</p>
+<p><strong>换来什么：</strong>SimplerEnv Google Robot 零样本 71.9% 视觉匹配、68.8% 变体聚合，比次优 RoboVLM 高 15.6 与 22.5 个百分点；LIBERO 平均 78.1%。<strong>代价：</strong>精度受离散化上限与深度估计约束，动作头是分类而非连续生成。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六格里主命中<strong>条件与先验</strong>：3D 先验进视觉输入层，不进动作头。动作接口只算部分命中——它重设了动作表示，但走离散 token 自回归，与本专题的连续 flow 头是两条路。</p>
+<div class="flowline"><span>生成路径</span><span>去噪步数</span><span>执行时域</span><span class="on">条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<p>信号是每 patch 的 3D 坐标与每维动作的网格索引，单位是 patch 与 bin；每 4 步 chunk 出 12 个 token；训练不免；在线只用当前单帧。</p>
+<div class="wide">
+<table>
+<tr><th>环节</th><th>信号 / 单位</th><th>预算或步数</th><th>训练可免</th><th>在线性</th></tr>
+<tr><td>Ego3D 编码</td><td>深度 → 自车 3D 坐标，每 patch</td><td>1 次 ZoeDepth + MLP</td><td>否</td><td>单帧因果</td></tr>
+<tr><td>动作网格</td><td>连续动作 → 网格索引，每维 bin</td><td>3 token / 步</td><td>否，可换网格重拟合</td><td>自回归</td></tr>
+</table>
+</div>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>论文把 3D 缺失拆成两个障碍。其一是<strong>观测不对齐</strong>：各本体相机型号与安装位置不同，观测空间没有统一标定，混在一起训时 3D 结构对不上。其二是<strong>动作不对齐</strong>：自由度、工作空间、控制器都不同，同一条「向前 5 cm」的数值含义不同。</p>
+<p>假设可证伪：<strong>把 3D 坐标定义在相机自车系、把动作定义在按数据分布切分的网格上，就能得到与本体无关的空间接口</strong>。成立条件是内参可得、深度尺度大致一致；论文用「相对布局足够」支撑后者，但没做内参扰动对照。本页判断：单固定相机、桌面尺度内大概率成立，多相机与大内参误差下没有证据。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-pipeline.png" alt="SpatialVLA 总图：Ego3D 位置编码、自适应动作网格与空间嵌入适配三部分">
+<p class="caption">Figure 1：左侧把深度反投影出的 3D 位置编码进 SigLIP 视觉 token；中间把连续 7 维动作查询到自适应网格并自回归出 3 个空间动作 token；右侧用新分布重切网格、插值初始化空间嵌入。</p>
+
+<h3>4.1 输入与条件：单帧 RGB，深度是估计出来的</h3>
+<p>输入是一张 224×224 第三人称 RGB \(I_t\) 与语言 \(L\)，不含本体状态。深度由冻结的 ZoeDepth 估计，再用内参 \(K\) 反投影：\(\mathbf{p}(u,v)=K^{-1}[u,v,1]^{\top}D(u,v)\)，得到相机系下的 \((x,y,z)\)。关键是「自车」：原点在相机而非基座，所以不需要机器人-相机外参，换本体也不用重标定。整套几何都从这一帧里推，没有多视角，也没有本体状态。</p>
+<p>SigLIP 出 2D 特征 \(\mathbf{X}\in\mathbb{R}^{d\times h\times w}\)（\(d=1152\)，14 px patch 对应 \(16\times16\) 个 token），对应 3D 位置 \(\mathbf{P}\in\mathbb{R}^{3\times h\times w}\)；\(\mathbf{P}\) 过正弦编码 \(\gamma\) 与两层 MLP（204→1152→1152）得 \(\mathbf{P}'\)，再与 \(\mathbf{X}\) 相加。2D 顺序信息没有被替换，3D 编码是加性残差，这是它能与任意 ViT 视觉塔并存的原因。用加性而非拼接，是为了不改通道数：\(d\) 不变，后续投影层与 LLM 输入维度都不用动，零初始化时新分支完全旁路。MLP 末层零初始化、前置 LayerNorm，训练初期等价于原 VLM。</p>
+
+<h3>4.2 关键机制一：Ego3D 位置编码</h3>
+\[ \mathbf{O}_{3d} = \mathbf{X} + \mathbf{P}' = \mathbf{X} + \mathrm{MLP}\big(\gamma(\mathbf{P})\big) \]
+<p>实现上还有一步「高频点云编码」：每个 sub-patch 内的点云先做高频编码再取平均，投到视觉维度；204 维输入即由此而来，论文没有拆解具体构成。正弦编码对 \(x,y,z\) 三轴各给一组频率，MLP 学的是「位置→语义通道」的映射；\(\mathbf{O}_{3d}\) 随后经线性投影到 2304 维进入 Gemma2。ZoeDepth 全程冻结，占 8.6% 参数、每次动作约 0.06 s，估的是相对深度。论文明确说精确尺度不必要——这是跨本体的必要条件，因为不同机器人无法共享绝对尺度；零初始化与 LayerNorm 同时用来压深度噪声。</p>
+
+<h3>4.3 关键机制二：Adaptive Action Grids</h3>
+<p>7 维动作拆三组：平移 \((x,y,z)\) 先转极坐标 \((\phi,\theta,r)\)，旋转 \((\text{roll},\text{pitch},\text{yaw})\)，夹爪 \(g\)。每个变量按机器人环境归一化到 \([-1,1]\)，在预训练混合集上拟合高斯 \(\mathcal{N}(\mu^{a},\Sigma^{a})\)，再按概率密度等分：</p>
+\[ \int_{a_i}^{a_{i+1}} f(x)\,dx = 1/M,\quad i=1,\ldots,M \]
+<p>等价于用 CDF 反函数（PPF）切分，每个 bin 的概率质量都是 \(1/M\)，而不是均匀切长度。分箱数：\(\theta\) 16 箱（\([0,\pi]\)）、\(\phi\) 32 箱（\([-\pi,\pi]\)）、\(r\) 8 箱（\([0,\sqrt{3}]\)），旋转三维各 16 箱，因此</p>
+\[ V = \underbrace{16\cdot32\cdot8}_{M_{\text{trans}}=4096} + \underbrace{16^3}_{M_{\text{rot}}=4096} + \underbrace{2}_{\text{grip}} = 8194 \]
+<p>方向 \((\phi,\theta)\) 比距离 \(r\) 分得细是刻意的：操作里「往哪走」比「走多远」更影响成败。每个环境的归一化区间单独存，换机器人只改查表边界，不改网络。三个 token 是联合索引而非 7 个独立分类：平移一个、旋转一个、夹爪一个，序列长度与动作维度解耦；代价是三维网格内的组合不可分解，某一维的误差会让整格错。每步 3 个 token，4 步 chunk 共 12 个；RT-1 / RT-2 / OpenVLA 的 256-bin 逐维离散要 7 个，这里少 4 个。8194 个 token embedding 与 LLM 词表共享参数，训练目标为</p>
+\[ \mathcal{L}(\theta) = -\sum_{t}\log p_\theta(\mathfrak{a}_t \mid \mathbf{O}_{3d}, \mathbf{L}) \]
+<p>解码是编码的逆：索引 → bin 质心 → 反归一化回连续动作。等概率分箱让高密度动作区自然获得更细的绝对分辨率；但 8194 之后继续加密，增益趋平甚至下降，说明瓶颈已从网格转到深度与视觉特征。低分辨率模型倾向学更小的动作，表现为运动变慢。它和 FAST 也不同：FAST 对整段 chunk 做 DCT 加 BPE 压成变长 token，这里是逐维固定网格、固定 3 token/步，换来可解释与可重拟合。</p>
+<img class="figure" src="figures/fig2-action-grids.png" alt="自适应动作网格示意：动作分布、按高斯概率密度分箱、平移与旋转的三维网格">
+<p class="caption">Figure 2：(a) 预训练混合集上平移与旋转动作的散点分布；(b) 按拟合高斯的概率密度等分成箱；(c) 平移空间（极坐标）与旋转空间得到的三维网格，颜色对应 bin 序号。</p>
+
+<h3>4.4 两段训练与「换网格」的后训练</h3>
+<p>预训练以 Paligemma2 初始化，1.1M 真实演示（OXE 子集加 RH20T），64 张 A100 训 10 天，batch 2048，学习率 \(2\times10^{-5}\)，文本 embedding 冻结——冻结是为了保住 VLM 的指令跟随，消融显示解冻反而掉点。前 160k 步用全量数据（动作准确率约 90%），后 40k 步去掉 DROID（升到 95% 以上）；随机裁剪与颜色抖动对仿真与真机都有明显作用。后训练不是全参微调：先在目标数据上重拟合高斯、生成新网格，新 token embedding 用旧网格邻近质心做三线性插值：</p>
+\[ \mathbf{e}^{i}_{\text{new}} = \sum_{j=1}^{K} w_j\,\mathbf{e}^{j} \]
+<p>\(w_j\) 由新质心与邻近旧质心的归一化距离给出，随后与模型一起优化；LIBERO 上用 LoRA（\(r=32,\alpha=32\)）训 200 epoch。推理时每 4 步出 12 个 token，按 horizon 1 或 4 做动作集成；论文没给采样温度或贪心策略，只报端到端 20 Hz。网格因此是「可重参数化的动作坐标系」，换机器人只需重切网格、插值热启动。</p>
+
+<h3>4.5 边界：它和 DP3 不是一类东西</h3>
+<p>DP3 是「点云输入 + 扩散动作头」，没有语言，3D 先验同时进编码器与动作生成；SpatialVLA 的 3D 只进输入层，动作头仍是离散分类。这不是 3D 化深浅之分，而是分工：DP3 用 3D 换连续多模态动作分布，SpatialVLA 用 3D 换跨本体泛化与语言条件。两者的 3D 编码不可互换：DP3 的点云编码器输出几何特征给扩散头，SpatialVLA 的位置编码只是把坐标加进语义 token。若把网格头换成 flow 头，Ego3D 可原样保留，Adaptive Grids 退化为归一化先验。</p>
+
+<h3>4.6 失效条件</h3>
+<p>三个可预期的失效点：深度在透明、反光、纯色表面上失真，反投影出的点云整体偏移而模型无在线校正；单视角遮挡使被挡 patch 没有有效 3D 坐标，只剩语义补；离散网格精度随分辨率饱和，换高自由度本体时 token 表线性膨胀。这三条都不是训练能修的，只能靠传感器配置与任务设计规避；论文的真机实验也都在受控光照与固定相机下。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>四类设置：SimplerEnv 的 Google Robot 与 WidowX（零样本，另在 Fractal / BridgeV2 微调）；LIBERO 四个 suite（每 suite 10 任务、50 条演示，3 个 seed 各 500 trials，LoRA 200 epoch）；真机 Franka 13 个任务；真机 4 个精细任务做深度消融。基线含 RT-1、RT-2-X、Octo、OpenVLA、RoboVLM、Diffusion Policy、\(\pi_0\)。</p>
+<div class="wide">
+<table>
+<tr><th>SimplerEnv（%）</th><th>Visual Matching</th><th>Variant Aggregation</th></tr>
+<tr><td>SpatialVLA · 零样本</td><td><b>71.9</b></td><td><b>68.8</b></td></tr>
+<tr><td>SpatialVLA · 微调</td><td><b>75.1</b></td><td><b>70.7</b></td></tr>
+<tr><td>RoboVLM · 零样本（次优）</td><td>56.3</td><td>46.3</td></tr>
+<tr><td>RT-2-X（55B）</td><td>60.7</td><td>64.3</td></tr>
+<tr><td>\(\pi_0\)（BF16 uniform）</td><td>70.1</td><td>—</td></tr>
+</table>
+</div>
+<p class="caption">Table 1：SimplerEnv 上三项任务的平均（Pick Coke Can、Move Near、Open/Close Drawer）；零样本行为 OXE 预训练模型，微调行为 Fractal 微调模型。</p>
+<p>Google Robot 两指标均第一，且 3.5B 参数超过 55B 的 RT-2-X。WidowX 零样本 34.4%、微调 42.7%，茄子任务微调后 100%。LIBERO 平均 78.1%，Spatial 88.2%，Long 仅 55.5%。真机 Franka 单任务 82%（Diffusion Policy 81%）、多任务 57%、指令跟随比 OpenVLA 高 12 个百分点。</p>
+<div class="wide">
+<table>
+<tr><th>预训练消融（%）</th><th>Pick Coke · VA</th><th>Move Near · VA</th><th>Move Near · VM</th><th>Eggplant · 成功</th></tr>
+<tr><td>完整模型</td><td>81.6</td><td>79.2</td><td>85.4</td><td>87.5</td></tr>
+<tr><td>去 Ego3D 编码</td><td>68.9</td><td>66.7</td><td>62.0</td><td>37.5</td></tr>
+<tr><td>换线性 256 箱</td><td>40.7</td><td>47.1</td><td>52.9</td><td>70.8</td></tr>
+</table>
+</div>
+<p class="caption">Table 2：Fractal 与 BridgeV2 混合集上从零训练（8 卡 A100、batch 128、120k 步）的消融；VA 为变体聚合，VM 为视觉匹配。</p>
+<p><strong>同参数下 3D 的增益：</strong>去掉 ego3d 后，Pick Coke 变体聚合 81.6→68.9，Move Near 79.2→66.7，视觉匹配 85.4→62.0，茄子成功率 87.5→37.5。深度源（4 个真机任务平均）为 ZoeDepth 72.7%、传感器深度 70.5%、无深度 45.4%。</p>
+<p><strong>不能怎么读：</strong>SimplerEnv 是仿真代理，VM/VA 不等于真机成功率；WidowX 只有 77 条 rollout，100% 的区间很宽；LIBERO 是 in-domain 微调；基线参数量从 3.5B 到 55B，只能同表比较；不能与 flow 头论文并排。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<p><strong>标定。</strong>「免外参」仍要内参：反投影用的就是 \(K\)。内参错，整片点云系统性倾斜或缩放，模型没有在线校正。</p>
+<p><strong>无深度相机能否用。</strong>能，但会退化：ZoeDepth 方案四个精细任务平均 72.7%，略高于传感器深度的 70.5%，去掉深度只剩 45.4%。透明、反光、纯色平面上深度失真时，收益会打折。</p>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 加性 3D 位置编码：zero-init 让训练初期等价于原 VLM，不改骨架就能补几何。② 等概率分箱：按分布切而非均匀切，直接替换 uniform 256-bin。③ 三线性 token 初始化：换本体热启动，LIBERO 小数据上提升 2.2–5.4 个百分点。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 内参必须准；② 单固定第三人称相机；③ 深度可得；④ 动作维度不能太高——4096+4096+2 的 token 表对高自由度本体线性膨胀。</p>
+</div>
+</div>
+<p><strong>与 flow 头的兼容性。</strong>输出层不兼容：8194 类自回归分类 vs 连续向量场。输入侧可复用：Ego3D 能接到任何 flow-VLA 的视觉塔前；等概率分箱可作 flow 输出的量化评估或归一化先验。硬换头需把 12 个 token 的交叉熵换成 chunk 级 flow matching 损失。</p>
+<p><strong>延迟与闭环。</strong>4090 单卡 8.5GB、约 20 Hz；但 ZoeDepth 每次动作 0.06 s 与 20 Hz（0.05 s/步）算术冲突，除非按 chunk 摊销或测于不同硬件，论文未说明。它是开环 chunk，一次 4 步，执行期间不看新观测。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先复现分箱。</b>逐变量拟合高斯，用 CDF/PPF 切 16/32/8 与 \(16^3\)；验收：编码-解码往返误差中位数小于半个 bin 宽。</li>
+<li><b>Ego3D 做开/关对照。</b>保留零初始化与 LayerNorm；对照论文 12.7 与 12.5 个百分点的降幅，若你的降幅小于 5 个百分点，先查内参与反投影方向。</li>
+<li><b>深度源做 A/B。</b>ZoeDepth 与传感器深度各跑一遍，专测透明与反光物体；若传感器低 5 个百分点以上，加时域中值滤波。</li>
+<li><b>扫分辨率并设停点。</b>1026 到 8194 四档，相邻档增益小于 2 个百分点即停。</li>
+<li><b>换本体先重拟合。</b>三线性初始化与随机初始化 A/B，小数据用 LoRA \(r=32,\alpha=32\)；验收：达到同一成功率的步数缩短 20%。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Delin Qu 等，"SpatialVLA: Exploring Spatial Representations for Visual-Language-Action Model"，arXiv:2501.15830（2025-01）。数字取自 SimplerEnv 的 Google Robot 与 WidowX 表、LIBERO 表、真机 Franka 图、预训练与后训练消融表；分箱与架构细节取自附录的模型架构表与 Q1–Q3。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../dp3/index.html">DP3 · 点云输入 + 扩散动作头</a> · <a href="../corridorvla/index.html">CorridorVLA</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

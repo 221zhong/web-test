@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BridgeVLA++｜专题四 · 3D 表征与跨框架基线</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-22</div>
+<div class="eyebrow">Paper Deep Read · 动作头不动，只把条件从「当前帧」扩成「本 episode 的记忆」</div>
+<h1>BridgeVLA++: A Data-Efficient, Generalizable, and Memory-Augmented Vision-Language-Action Framework for 3D Manipulation</h1>
+<p>Peiyan Li、Yuze Zhu、Yixiang Chen、Qisen Ma、Yuan Xu、Jiabing Yang、He Guan、Yan Huang、Hongtao Wu、Xiao Ma、Tao Kong、Liang Wang、Tieniu Tan（中科院自动化所 NLPR、国科大、FiveAges）· IEEE TPAMI 投稿格式预印本｜<a href="https://arxiv.org/abs/2608.05042">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">动作头一像素没改，只在 coarse 与 fine 两段各插一条 cross-attn 记忆支路：一条读历史关键帧的 token，一条读按当前 waypoint 重投影的初始点云。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>这是 BridgeVLA 的期刊续作，改的不是动作头而是条件项：\(\pi_{\mathrm{B}}(\mathbf{o}_t,l)\) 变成 \(\pi_{\mathrm{M}}(\mathbf{o}_t,l,\mathcal{M}_t)\)。每步多一次 backbone 前向（0.35 s → 0.57 s）、269.77M 参数，换来 RMBench 18.9% → 96.0%、真机 Dobot 记忆任务 20.0% → 93.3%，且 RLBench / COLOSSEUM / GemBench 的平均成功率不掉点。</p>
+<dl>
+<dt>最小可复用件</dt><dd>以 coarse token 网格为条目的缓存（bf16 3.0 MiB/帧）、输出形状不变的 cross-attn 注入块（2 层 / 8 头 / 2048 维），以及「把初始点云按当前 zoom 重投影当空间参考」这一构造。</dd>
+<dt>主要风险</dt><dd>子目标门控靠分段语言标注；无标注即退化回两帧窗口。记忆写脏后没有遗忘或纠错，39 MiB 也只是 K=12 的单 episode 用量。</dd>
+<dt>复现门槛</dt><dd>2.92B PaliGemma，RLBench 训练用 32 张 H20；记忆模块从零训、不参与 2D 热图预训练，只能沿用主干权重。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>加的是 episode 内的时空记忆，不是新动作头。<strong>做了什么</strong>：粗阶段对初始锚点视图、最近 2 个关键帧、门控挑出的子目标帧做 cross-attn；细阶段把首帧彩色点云按当前粗 waypoint 缩放后重投影，得到同视角、少遮挡的几何参考。<strong>换来什么</strong>：RMBench 18.9% → 96.0%，MemoryBench 99.7%，RLBench 90.5 → 93.7、COLOSSEUM 64.0 → 65.2、GemBench 50.0 → 51.1，记忆是加法而非替换。<strong>代价</strong>：+9.2% 参数、每步 2 次前向变 3 次、延迟 +63%。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中<strong>条件与先验</strong>：同一个热图解码器，喂进去的 token 从「当前三视图」变成「当前三视图 + 记忆 token」。<strong>动作接口</strong>只是部分涉及：输出仍是每视图一张平移热图，反投影取 \(\arg\max\)，旋转走连续 6D，夹爪与碰撞各一个二分类头——没有 flow、没有 diffusion、没有自回归 token。<strong>评测</strong>部分涉及：新增 RMBench 与 MemoryBench，真机换到 Dobot CR5A。</p>
+<div class="flowline"><span>生成路径</span><span>去噪步数</span><span>执行时域</span><span class="on">条件与先验</span><span class="part">动作接口</span><span class="part">评测</span></div>
+<div class="wide">
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练可免</th><th>在线性</th></tr>
+<tr><td>历史视觉 token、初始点云</td><td>单关键帧的 \(V\times N\times d\) token 网格；点云重投影三视图</td><td>一般 \(K=2\)；RMBench \(K=12\)；每步多 1 次前向</td><td>否，269.77M 从零训</td><td>因果，只读本 episode 已发生帧</td></tr>
+</table>
+</div>
+<p><strong>对上下游的假设</strong>：上游要有标定相机与可重建点云，下游要有执行关键帧位姿的规划器；记忆只在本 episode 内有效，跨 episode 留作 future work。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>BridgeVLA 的立论是<strong>输入-输出对齐</strong>：点云投三张正交视图贴合 VLM 输入，动作表达成同一图像空间的热图。消融支持它——把热图解码换成直接回归位置的 Transformer，RLBench 从 90.5% 塌到 31.4%；把逐像素 3D 位置融进图像特征，掉到 56.2%。数据高效另有来源：先在 RoboPoint 12 万条检测数据上做语言条件热图预训练，真机每任务 3 条示教仍有 95.4%。</p>
+<p>但单帧策略有两类硬失效：<strong>任务阶段不可辨</strong>（视觉几乎一样的画面，第一次按与第三次按时该做的动作不同）、<strong>几何被自身遮挡</strong>（细阶段在放大后的 crop 里定位，机械臂与已抓物体正压在目标上）。作者的可证伪假设是：「把过去观测压成 token 空间里的条件，就能在不改动作接口、不牺牲数据效率与泛化的前提下补上这两类信息」。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/architecture.png" alt="BridgeVLA++ 总图：上半为 2D 热图预训练与 3D 动作微调，下半为时间记忆与空间记忆两条注入支路">
+<p class="caption">Figure 2：上半段是 2D 热图预训练到 3D 动作微调的迁移路径，下半段是时间记忆（历史关键帧 + 初始锚点）与空间记忆（初始点云按当前 waypoint 重新投影）两条注入支路。</p>
+
+<h3>4.1 被保留的那一半</h3>
+<p>动作为 \((\mathbf{x}_t,\mathbf{R}_t,g_t,c_t)\)，\(\mathbf{x}_t\) 是下一关键帧末端平移。点云投成 top / front / right 三张 224×224 正交视图（窗口尺度 2.0），与指令一起进 PaliGemma；图像 token 按原 patch 位置重排成二维网格，再由凸上采样解成同分辨率热图。平移由候选点打分取最大：</p>
+\[ s_t(\mathbf{x})=\sum_{v=1}^{V}\widehat{H}_{t,v}\bigl(\Pi_v(\mathbf{x})\bigr),\qquad \widehat{\mathbf{x}}_t=\arg\max_{\mathbf{x}} s_t(\mathbf{x}),\quad V=3 \]
+<p>旋转、夹爪、碰撞不读峰值，而是每视图取全局 max-pool 特征加峰值处的局部 token，拼接后过三层 MLP。粗阶段覆盖整个工作空间，细阶段以粗 waypoint 为中心裁立方体、放大点云再重投，<strong>两段共享权重</strong>，只有视野不同。记忆正好分两处插：粗阶段决定「去哪」，细阶段决定「落在哪」。</p>
+
+<h3>4.2 时间记忆：锚点 + 近邻 + 学出来的子目标</h3>
+<p>记忆拆成 \(\mathcal{M}_t=(\mathcal{T}_t,\mathcal{S}_t)\)，时间项再拆三份：</p>
+\[ \mathcal{T}_t=\bigl(\mathbf{A}_0,\ \mathcal{H}^{\mathrm{nbr}}_t,\ \mathcal{H}^{\mathrm{sub}}_t\bigr) \]
+<p>\(\mathbf{A}_0\) 是首帧点云按粗阶段同一组虚拟相机投出的 token，提供「开局长什么样」的固定参照；\(\mathcal{H}^{\mathrm{nbr}}_t\) 存最近 \(n=2\) 个已执行关键帧；\(\mathcal{H}^{\mathrm{sub}}_t\) 存门控判定为子目标的历史帧。三者都只存编码后的 coarse token（\(\mathbb{R}^{V\times N\times d}\)），不存原图，历史帧不必重复过 backbone。</p>
+<p>门控 \(D_\phi\) 是一个可学习 query token 对「已融合时间记忆之后」的图像 token 做注意力，压成单向量后由小 MLP 输出保留概率，超过 0.5 写入。输入取融合后的表示而非原始 token，是在判断「这帧有没有带来记忆里还没有的信息」，而不是「这帧像不像子目标」。监督来自 RMBench 分段语言标注：每段最后一个关键帧为正，其余为负，同一指令重复出现不合并，所以每次「按按钮」各算一个正样本；正样本占 9–15%，损失用正类权重 5.5 补偿。</p>
+<p>写入时序值得抄：每个关键帧<strong>先无条件占一个近邻槽</strong>，两个 step 后滑出窗口，才由门控决定是否升格进子目标槽；槽满淘汰最旧。RMBench 预算 \(K=12\) 即 2 近邻 + 10 子目标；其余基准无此标注，门控关闭、\(K=2\)，退化成「锚点 + 最近两帧」。</p>
+
+<h3>4.3 空间记忆：不存特征，存点云再重投影</h3>
+<p>空间记忆只存 episode 首帧彩色点云 \(\mathbf{P}_0\)——那一帧在大量交互之前采集，遮挡最少；点云又不像 2D 图被固定视角锁死，可在任意后续 zoom 下重投。给定粗 waypoint \(\widehat{\mathbf{x}}^{\mathrm{c}}_t\)，对当前点云与 \(\mathbf{P}_0\) 施加<strong>同一个</strong>缩放，再走细阶段相机与 backbone：</p>
+\[ \mathcal{S}_t=\Phi\Bigl(\mathrm{Render}\bigl(\mathrm{Zoom}(\mathbf{P}_0;\widehat{\mathbf{x}}^{\mathrm{c}}_t)\bigr)\Bigr) \]
+<p>两者共用相机配置，在视角层面天然对齐，于是每个当前视图只 attend 对应参考视图的记忆 token，不做跨视图混合（时间记忆的锚点块则把三视图拼起来，允许跨视图追踪变化）。空间记忆是补充而非替换：当前帧给最新状态，参考帧给「现在被挡住、当初看得见」的几何。代价是必须每步重算——crop 依赖当步 waypoint，无法预缓存，这就是多出一次前向的来源。图 3 是最直观的例子：夹爪与所持物体压掉大半容器，重投影的参考里同一区域仍完整。</p>
+
+<h3>4.4 注入、开销与失效边界</h3>
+<img class="figure" src="figures/anchor_memory.png" alt="空间记忆示意：左为被夹爪遮挡的当前局部投影，右为同视角下用初始点云重投影得到的参考">
+<p class="caption">Figure 3：左侧为被夹爪与所持物体部分遮挡的当前局部投影，右侧为同视角下用初始点云重投影得到的几何参考，虚线框标出同一局部区域。</p>
+<p>注入写成 \(\widetilde{\mathbf{Z}}^{s}_t=F_{s}(\mathbf{Z}^{s}_t,\mathcal{M}^{s}_t)\)。每块两层：当前 token 作 query，记忆 token 作 key/value 做 cross-attn，再经 self-attn 与 FFN 融合，<strong>输出保持 \(\mathbb{R}^{V\times N\times d}\)</strong>。这是全篇最关键的工程约束——形状不变，后面的凸上采样与动作头才能一行不改，记忆因此是纯加法。三块各 83.95M，门控 17.91M，合计 269.77M，占 2.92B 主干的 9.2%。单条记忆是 bf16 的 3.0 MiB，\(K=12\) 加锚点约 39 MiB；cross-attn 随 \(K\) 线性但在一次前向面前可忽略，<strong>每步前向次数与 \(K\) 无关</strong>。端到端（100 次平均，单张 4090）：0.35 s → 0.57 s；双臂时细阶段每臂各跑一次，每步 5 次。</p>
+<p>训练时记忆取自同一演示的前序帧，首帧兼作锚点与 \(\mathbf{P}_0\)；随机刚体增强要同时施加到当前帧、记忆帧与真值动作。记忆模块不参与预训练，微调分两段：先冻结 PaliGemma 只训解码器、动作头与记忆块，再解冻主干（SigLIP 与文本嵌入全程冻结）。推理时锚点取真实首帧、其余槽零填充。双臂扩展只复制上采样与动作头，主干、两条记忆与门控共用——记忆编码的是场景状态而非某条臂，因此不必按臂复制。两个硬约束：<strong>启用记忆必须关掉随机平面内 2D 增强</strong>，工作空间立方体要按固定场景边界居中而非按每帧点云均值——两者都会破坏当前帧与缓存 token 的像素对应。失效边界同样清楚：无子目标标注时门控不用；首帧本身就遮挡严重或相机在 episode 内移动，空间记忆的前提（同一虚拟相机、更少遮挡）不成立。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>仿真五基准：RLBench 18 任务 / 100 演示 / 5×25 episode；COLOSSEUM 14 扰动设置 / 25 trial；GemBench 44 任务 / 5 种子；RMBench 九项双臂任务 / 50 演示 / 100 episode；MemoryBench 三任务 / 100 演示 / 5 种子。真机：Franka Research 3 十三任务（10 条示教，另设 3 条行），Dobot CR5A 七条指令（70 条示教）。</p>
+<div class="wide">
+<table>
+<tr><th>设置（协议）</th><th>无记忆</th><th>BridgeVLA++</th><th>最强对照</th></tr>
+<tr><td>RLBench 18 任务（5×25 episode）</td><td>90.5</td><td><b>93.7</b></td><td>SAM2Act 86.8</td></tr>
+<tr><td>RMBench 九任务（100 episode）</td><td>18.9</td><td><b>96.0</b></td><td>MemoryWAM 83.0</td></tr>
+<tr><td>MemoryBench（5 种子）</td><td>11.3</td><td><b>99.7</b></td><td>SAM2Act+ 94.3</td></tr>
+<tr><td>COLOSSEUM / GemBench 平均</td><td>64.0 / 50.0</td><td>65.2 / 51.1</td><td>RVT-2 56.7 / 3D-LOTUS++ 48.0</td></tr>
+<tr><td>真机 Franka 13 任务（10 / 3 演示）</td><td>96.9 / 95.4</td><td>—</td><td>RVT-2 90.0；SpatialVLA(50) 28.5</td></tr>
+<tr><td>真机 Dobot 记忆任务（10 trial）</td><td>20.0</td><td><b>93.3</b></td><td>SAM2Act+ 30.0</td></tr>
+</table>
+</div>
+<p class="caption">成功率（%）。Franka 一行是基础设置 13 任务平均，BridgeVLA++ 未在该平台单独评测。</p>
+<p><strong>增益来源。</strong>RMBench 去掉时间记忆 96.0 → 21.3，几乎回到无记忆的 18.9%，长期任务几乎全靠它；去掉空间记忆只掉 0.6。RLBench 上去掉空间记忆 93.7 → 92.0、去掉时间记忆 → 91.9，损失集中在遮挡型精密任务（Sort Shape 72.0 → 60.8）。Dobot 上无记忆版在三个记忆任务上平均 20.0%，记忆版 93.3%；两个无记忆任务 95.0% → 100.0%，四种扰动下这两个数分别是 15.8% → 78.3% 与 66.3% → 81.9%。</p>
+<p><strong>不能怎么读。</strong>RMBench 每任务单独训模型、挑最优 checkpoint，只报单次 100 episode、无方差，96.0 与 95.4 的差距不宜当显著；多数基线数字引自原论文而非本文复跑。RLBench 的 90.5 → 93.7 是同配方 5 种子均值，可信度更高，但也只说明加记忆不掉点且有 3.2 pp 增益。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 形状不变的注入块：记忆读进来，输出仍是原 token 网格，动作头零改动，可套到任何多视图策略。② 空间记忆用「存点云 + 按需重投影」代替存特征，一份 3D 参考服务整条 episode 的所有 crop。③ 门控判断的是相对已有记忆的增量信息，比帧间相似度更接近「该不该写」。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 门控要分段语言标注，桌面数据通常没有，只剩两帧窗口。② 条目绑定粗阶段虚拟相机，相机一动或工作空间边界一变，像素对应即断。③ 首帧无遮挡假设：开局就被压住，空间记忆退化成一张同视角旧图。</p>
+</div>
+</div>
+<p><strong>与专题二、三的差别。</strong>专题二的 KV 复用是<em>省算力</em>：同层缓存直接装载、跳过投影；这里相反，是<strong>加算力</strong>换信息，cross-attn 另起一层，不与 backbone 的 KV 混用。专题三的记忆 bank 多在压缩表征或事件层写入检索；这里存的是 backbone 输出的整块 token 网格（3.0 MiB/帧），单位更粗、容量更小，但保真度更高、无需再解码。两者可叠：KV 复用省下的时间正好抵掉 0.22 s 记忆开销。</p>
+<p><strong>风险。</strong>一是记忆污染：写错的帧会随 episode 一直存在，只有 FIFO 淘汰、没有置信度回滚。二是成本随 \(K\) 线性，扩到跨 episode 后淘汰策略与检索延迟都还没答案。三是闭环：0.35 s → 0.57 s，短周期反应任务会被拖住，作者没给整环频率。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先复现无记忆基线。</b>同配方跑 RLBench 18 任务，以 90.5±1.1 为锚；差 2 pp 以上先查关键帧抽取与凸上采样，别急着加记忆。</li>
+<li><b>记忆模块单独训。</b>先冻结主干 4–5 epoch 只训注入块与门控，再解冻；验收：零填充时前向与基线逐位一致。</li>
+<li><b>把像素对应当硬约束。</b>关平面内 2D 增强、工作空间按固定边界居中；每步打印当前帧与缓存帧在同一路点的重投影误差，超阈值即视为配置错误。</li>
+<li><b>容量按任务定。</b>无子目标标注就设 \(K=2\) 别硬塞；有分段标注再上 \(K=12\)，监控子目标槽占用率，正样本比例应落在 9–15%。</li>
+<li><b>算延迟预算再选支路。</b>单步 <0.5 s 只留时间记忆；遮挡是主要失败模式时才加空间记忆，验收：Sort Shape 类任务 +10 pp、整体不掉点。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Peiyan Li, Yuze Zhu, Yixiang Chen, Qisen Ma, Yuan Xu, Jiabing Yang, He Guan, Yan Huang, Hongtao Wu, Xiao Ma, Tao Kong, Liang Wang, Tieniu Tan, "BridgeVLA++: A Data-Efficient, Generalizable, and Memory-Augmented Vision-Language-Action Framework for 3D Manipulation", arXiv:2608.05042。数字取自 Table I（RLBench 与设计消融）、Table II（RMBench）、Table III（COLOSSEUM）、Table IV（GemBench）、Table V（MemoryBench）、Table VI–VII（真机 Franka / Dobot）；参数量、缓存体积、前向次数与延迟取自第 4.4 节与附录 Computational Cost；方法公式取自第 3–4 节。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径总览</a> · <a href="../spatialvla/index.html">SpatialVLA · 3D 坐标 token 化</a> · <a href="../online-memory/index.html">在线记忆 · episode 内的写入与检索</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

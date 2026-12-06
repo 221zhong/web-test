@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>动作头生成路径：flow / diffusion 加速｜VLA 历史记忆</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header><div class="wrap">
+<div class="eyebrow">VLA Historical Memory · Topic</div>
+<h1>专题四：动作头生成路径</h1>
+<p>从随机去噪到单步确定性生成：步数、时域、蒸馏、先验与 3D 表征——22 篇论文</p>
+<nav><a href="../../index.html">← 返回总站</a></nav>
+</div></header>
+<main><div class="wrap">
+
+<section class="lead"><b>专题问题：</b>前三个专题处理的是「历史怎么进模型」。这一层往下还有一道闸：即便历史、缓存、记忆都到位，动作仍然要由 flow matching 或 diffusion 动作头一步一代地积分出来，每次动作块要跑十几次专家前向，延迟直接压在控制频率上。本专题的 22 篇分成四块：<strong>A</strong> 把执行时域与采样深度当成一对耦合变量来解；<strong>B</strong> 把多步积分压成一步（流拉直与蒸馏）；<strong>C</strong> 改先验与噪声结构，让路径本身变短或变可信；<strong>D</strong> 换输入表征，用 3D / 4D 先验换取样本效率与泛化。数字均来自各论文自己的 backbone、基准与协议，不能横向排名。</section>
+
+<h2>22 篇工作如何覆盖完整路径</h2>
+<div class="wide">
+<table>
+<tr><th>环节</th><th>代表工作</th><th>它回答的问题</th><th>对本专题的含义</th></tr>
+<tr><td>时域与步数解耦</td><td>AdaVLA、Yang et al.、AutoHorizon、PACE、ChunkTrust、AnyH</td><td>几步积分、执行几个动作，这两个旋钮能不能一起调？</td><td>延迟不是只由采样步数决定；执行时域既摊薄延迟又引入陈旧观测，两者存在一个由任务相位决定的联合最优。</td></tr>
+<tr><td>流拉直与一步蒸馏</td><td>Rectified Flow、SnapFlow、Kinematic MeanFlow、SOAR、Shortcut Models、Consistency Policy、ManiFlow</td><td>把 ODE 路径拉直、或把多步解蒸馏进一步，会丢什么？</td><td>理论侧给直度与误差上界，系统侧给自蒸馏与结构先验；共同代价是训练复杂度与动作多样性。</td></tr>
+<tr><td>先验与噪声结构</td><td>DiG-Flow、PRIME W0、Let It Be Simple</td><td>不改路径、只改条件、噪声或时间采样，能换来什么？</td><td>最便宜的加速往往不在采样器上，而在「训练时把时间步分布偏向噪声端」或「把噪声换成结构化先验」。</td></tr>
+<tr><td>3D / 4D 表征</td><td>DP3、SpatialVLA、ELAN4D、CorridorVLA、3DThinkVLA、BridgeVLA++</td><td>把几何先验塞进哪一层：输入、中间 token、生成目标还是监督信号？</td><td>3D 先验主要买泛化与样本效率，不直接买速度；与一步生成叠用时才影响动作头的容量分配。</td></tr>
+<tr><td>评测口径</td><td>LIBERO / LIBERO-Plus / CALVIN / SIMPLER / 真机</td><td>成功率高几个点，和「同样延迟下成功率高几个点」是两件事。</td><td>本专题所有加速结论都要连同步数、时域、硬件与 batch 一起读，单独看 SR 没有意义。</td></tr>
+</table>
+</div>
+
+<h2>四个模块，各自的赌注</h2>
+<section class="grid">
+<div class="card"><span class="tag">模块 A · 先破</span><h3>延迟是乘积，不是加数</h3><p>推理延迟 ≈ 采样步数 × 单步前向，而控制频率 ≈ 1 /（推理延迟 + 执行时域）。这一组工作分别动两头：<a href="../adavla/index.html">AdaVLA</a> 按曲率自适应减步、<a href="../horizon-sampling/index.html">Yang et al.</a> 直接给出「步数 × 时域」的联合最优、<a href="../autohorizon/index.html">AutoHorizon</a> / <a href="../pace/index.html">PACE</a> / <a href="../chunktrust/index.html">ChunkTrust</a> 在线估时域、<a href="../anyh/index.html">AnyH</a> 让一个策略适配任意时域。赌注是「时域可以当成可观测量在线推断」，代价是每次推断都要额外的证据或一次额外前向。</p></div>
+<div class="card"><span class="tag">模块 B · 一步</span><h3>把积分换成一次映射</h3><p><a href="../rectified-flow/index.html">Rectified Flow</a> 给直度与重流的理论底座；<a href="../shortcut-models/index.html">Shortcut Models</a>、<a href="../consistency-policy/index.html">Consistency Policy</a>、<a href="../maniflow/index.html">ManiFlow</a> 是蒸馏 / 一致性训练的三条经典路径；<a href="../snapflow/index.html">SnapFlow</a>、<a href="../kinematic-meanflow/index.html">Kinematic MeanFlow</a>、<a href="../soar/index.html">SOAR</a> 是 2026 年把这三条路搬到 VLA 上的版本。赌注是「动作分布比图像分布简单，一步够用」，代价是训练管线变长、动作多峰性被抹平。</p></div>
+<div class="card"><span class="tag">模块 C · 先验</span><h3>不改采样器，改入口</h3><p><a href="../dig-flow/index.html">DiG-Flow</a> 用观测与动作表征之间的传输代价当可信度信号；<a href="../prime-w0/index.html">PRIME W0</a> 把世界模型的逐层 KV 与 ADM 结构化噪声塞进条件流；<a href="../let-it-be-simple/index.html">Let It Be Simple</a> 只把训练时间步分布偏向噪声端就拿到一步策略。赌注是「训练分布的形状比采样器更值得调」，代价是收益依赖 backbone 与数据规模。</p></div>
+<div class="card"><span class="tag">模块 D · 表征</span><h3>用几何换样本</h3><p><a href="../dp3/index.html">DP3</a> 是原生 3D 点云扩散的起点；<a href="../spatialvla/index.html">SpatialVLA</a> 用 Ego3D 位置编码与自适应动作网格；<a href="../corridorvla/index.html">CorridorVLA</a> 把稀疏空间锚点变成动作头的显式容差区；<a href="../3dthinkvla/index.html">3DThinkVLA</a>、<a href="../elan4d/index.html">ELAN4D</a> 把 3D / 4D 监督放进训练而非推理；<a href="../bridgevla-plus/index.html">BridgeVLA++</a> 加记忆。赌注是「空间对齐比语义先验更缺」，代价是标定、点云与额外监督。</p></div>
+</section>
+
+<h2>快速选型</h2>
+<div class="wide">
+<table>
+<tr><th>你的约束</th><th>优先看</th><th>理由</th></tr>
+<tr><td>只有推理侧权限，不能重训</td><td><a href="../adavla/index.html">AdaVLA</a>、<a href="../autohorizon/index.html">AutoHorizon</a>、<a href="../chunktrust/index.html">ChunkTrust</a>、<a href="../dig-flow/index.html">DiG-Flow</a></td><td>都能在冻结权重上工作：按曲率减步、按时域证据重规划、用传输代价判可信。</td></tr>
+<tr><td>可以重训，想把 10 步压到 1 步</td><td><a href="../snapflow/index.html">SnapFlow</a>、<a href="../kinematic-meanflow/index.html">Kinematic MeanFlow</a>、<a href="../soar/index.html">SOAR</a></td><td>三条都是一步 VLA 路线，差别在蒸馏方式与结构先验。</td></tr>
+<tr><td>训练预算极紧，只想改一个超参</td><td><a href="../let-it-be-simple/index.html">Let It Be Simple</a></td><td>只改时间步采样分布，不加网络、不加蒸馏阶段。</td></tr>
+<tr><td>要多任务 / 长时程稳定性</td><td><a href="../anyh/index.html">AnyH</a>、<a href="../horizon-sampling/index.html">Yang et al.</a></td><td>把时域当变量训练或联合优化，减少固定时域带来的相位错配。</td></tr>
+<tr><td>数据少、要跨场景泛化</td><td><a href="../dp3/index.html">DP3</a>、<a href="../spatialvla/index.html">SpatialVLA</a>、<a href="../elan4d/index.html">ELAN4D</a></td><td>3D / 4D 先验主要买样本效率；速度不是它们的主诉求。</td></tr>
+</table>
+</div>
+
+<h2>推荐阅读顺序</h2>
+<div class="wide">
+<table>
+<tr><th>阶段</th><th>顺序</th><th>目标</th></tr>
+<tr><td>先建立成本模型</td><td><a href="../rectified-flow/index.html">Rectified Flow</a> → <a href="../horizon-sampling/index.html">Yang et al.</a></td><td>先搞清延迟、步数、时域三者的关系，后面每篇都能落到这个式子上。</td></tr>
+<tr><td>再看在线调时域</td><td><a href="../autohorizon/index.html">AutoHorizon</a> → <a href="../pace/index.html">PACE</a> → <a href="../chunktrust/index.html">ChunkTrust</a> → <a href="../anyh/index.html">AnyH</a></td><td>四条路线依次是：看模型自己知不知道极限、看相位、看动作专家证据、把时域变成条件。</td></tr>
+<tr><td>然后是一步生成</td><td><a href="../shortcut-models/index.html">Shortcut Models</a> → <a href="../consistency-policy/index.html">Consistency Policy</a> → <a href="../maniflow/index.html">ManiFlow</a> → <a href="../snapflow/index.html">SnapFlow</a></td><td>从通用生成到机器人策略，看蒸馏目标怎么改。</td></tr>
+<tr><td>补两条更便宜的捷径</td><td><a href="../kinematic-meanflow/index.html">Kinematic MeanFlow</a> → <a href="../soar/index.html">SOAR</a> → <a href="../let-it-be-simple/index.html">Let It Be Simple</a> → <a href="../adavla/index.html">AdaVLA</a></td><td>直接搬 MeanFlow 会崩，原因在速度场的局部加速度；另外两条几乎不加训练成本。</td></tr>
+<tr><td>最后看表征与先验</td><td><a href="../dp3/index.html">DP3</a> → <a href="../spatialvla/index.html">SpatialVLA</a> → <a href="../corridorvla/index.html">CorridorVLA</a> → <a href="../3dthinkvla/index.html">3DThinkVLA</a> → <a href="../elan4d/index.html">ELAN4D</a> → <a href="../bridgevla-plus/index.html">BridgeVLA++</a></td><td>理解 3D 先验进的是输入、中间 token、动作目标还是监督信号。</td></tr>
+</table>
+</div>
+
+<h2>全部 22 篇</h2>
+<section class="grid">
+<a class="paper-card" href="../adavla/index.html"><span class="tag p0">P0 · 曲率自适应步数</span><h3>AdaVLA</h3><p>按速度场曲率自适应决定积分步数，训练无关地给 flow 动作头减步。</p><p class="meta">VLA 加速 · 2026</p></a>
+<a class="paper-card" href="../horizon-sampling/index.html"><span class="tag p0">P0 · 时域×步数联合</span><h3>Coupling Horizon and Depth</h3><p>把执行时域与求解器深度当一对变量，给出计算—执行的最优配比。</p><p class="meta">VLA 部署 · 2026</p></a>
+<a class="paper-card" href="../autohorizon/index.html"><span class="tag p1">P1 · 自适应执行时域</span><h3>AutoHorizon</h3><p>让策略自己判断还能执行多远，按不确定性截断动作块。</p><p class="meta">动作分块 · 2026</p></a>
+<a class="paper-card" href="../pace/index.html"><span class="tag p1">P1 · 相位感知</span><h3>PACE</h3><p>在预测块的速度剖面低速谷处切块，让每段执行长度跟着轨迹自身换段走，而不是跟固定超参走。</p><p class="meta">动作分块 · 2026</p></a>
+<a class="paper-card" href="../chunktrust/index.html"><span class="tag p1">P1 · 动作专家证据</span><h3>ChunkTrust</h3><p>用块内谱稳定性与块间一致性推断时域，免训练的选择器。</p><p class="meta">动作分块 · 2026</p></a>
+<a class="paper-card" href="../anyh/index.html"><span class="tag p1">P1 · 任意时域</span><h3>AnyH</h3><p>一个策略适配任意执行时域，把时域变成条件而不是超参。</p><p class="meta">动作分块 · 2026</p></a>
+<a class="paper-card" href="../rectified-flow/index.html"><span class="tag p1">P1 · 理论底座</span><h3>Rectified Flow</h3><p>用直线路径学习 ODE 传输，给出直度与重流的理论依据。</p><p class="meta">生成模型 · 2022</p></a>
+<a class="paper-card" href="../snapflow/index.html"><span class="tag p0">P0 · 渐进自蒸馏</span><h3>SnapFlow</h3><p>把 π0 / π0.5 的十步积分压成一步，渐进式自蒸馏不加教师。</p><p class="meta">VLA 一步生成 · 2026</p></a>
+<a class="paper-card" href="../kinematic-meanflow/index.html"><span class="tag p0">P0 · 运动学 MeanFlow</span><h3>Kinematic MeanFlow</h3><p>揭示 VLA 速度场末段加速度激增，据此改 MeanFlow 才不崩。</p><p class="meta">VLA 一步生成 · 2026</p></a>
+<a class="paper-card" href="../soar/index.html"><span class="tag p0">P0 · 时序结构先验</span><h3>SOAR</h3><p>用 DCT 时序结构与 MeanFlow 在 π0.5 上做单步动作生成。</p><p class="meta">VLA 一步生成 · 2026</p></a>
+<a class="paper-card" href="../shortcut-models/index.html"><span class="tag p1">P1 · 一步扩散</span><h3>Shortcut Models</h3><p>单网络、单阶段学会任意步长跳步，免多阶段蒸馏。</p><p class="meta">生成模型 · 2024</p></a>
+<a class="paper-card" href="../consistency-policy/index.html"><span class="tag p1">P1 · 一致性蒸馏</span><h3>Consistency Policy</h3><p>把扩散策略蒸馏成一步，面向算力受限的移动平台。</p><p class="meta">扩散策略 · 2024</p></a>
+<a class="paper-card" href="../maniflow/index.html"><span class="tag p1">P1 · 一致性流</span><h3>ManiFlow</h3><p>flow matching 加一致性训练，1–2 步出高维灵巧动作。</p><p class="meta">扩散策略 · 2025</p></a>
+<a class="paper-card" href="../dig-flow/index.html"><span class="tag p0">P0 · 传输代价信号</span><h3>DiG-Flow</h3><p>用观测到动作表征的传输代价做几何正则与可信度判据。</p><p class="meta">VLA 鲁棒性 · 2025</p></a>
+<a class="paper-card" href="../prime-w0/index.html"><span class="tag p1">P1 · 世界模型先验</span><h3>PRIME W0</h3><p>逐层 KV 注入加 ADM 结构化噪声的分层条件流。</p><p class="meta">VLA 系统 · 2026</p></a>
+<a class="paper-card" href="../let-it-be-simple/index.html"><span class="tag p0">P0 · 时间步偏置</span><h3>Let It Be Simple</h3><p>只把训练时间步分布偏向噪声端，就得到强一步策略。</p><p class="meta">VLA 一步生成 · 2026</p></a>
+<a class="paper-card" href="../dp3/index.html"><span class="tag p2">P2 · 3D 扩散起点</span><h3>DP3</h3><p>点云编码加扩散策略，原生 3D 表征的样本效率基线。</p><p class="meta">3D 策略 · RSS 2024</p></a>
+<a class="paper-card" href="../spatialvla/index.html"><span class="tag p2">P2 · 空间表征</span><h3>SpatialVLA</h3><p>Ego3D 位置编码与自适应动作网格，把 3D 注入 VLA 输入。</p><p class="meta">3D VLA · 2025</p></a>
+<a class="paper-card" href="../elan4d/index.html"><span class="tag p2">P2 · 4D 监督</span><h3>ELAN4D</h3><p>以本体为中心的 4D 监督，训练期建模未来动力学。</p><p class="meta">3D VLA · 2026</p></a>
+<a class="paper-card" href="../corridorvla/index.html"><span class="tag p2">P2 · 空间约束</span><h3>CorridorVLA</h3><p>稀疏空间锚点给生成式动作头划出显式容差区。</p><p class="meta">3D VLA · 2026</p></a>
+<a class="paper-card" href="../3dthinkvla/index.html"><span class="tag p2">P2 · 隐式 3D 先验</span><h3>3DThinkVLA</h3><p>训练期 3D 思考引导共训，推理期不额外输入几何。</p><p class="meta">3D VLA · 2026</p></a>
+<a class="paper-card" href="../bridgevla-plus/index.html"><span class="tag p2">P2 · 记忆增强 3D</span><h3>BridgeVLA++</h3><p>数据高效、可泛化，并把历史观测作为显式记忆接入。</p><p class="meta">3D VLA · 2026</p></a>
+</section>
+
+<p class="pagefoot">相关专题：<a href="../kv-cache-event-memory/index.html">专题二 · KV Cache 与事件记忆</a> · <a href="../online-memory/index.html">专题三 · 在线记忆</a> · <a href="../../index.html">返回总站</a></p>
+</div></main>
+</body>
+</html>

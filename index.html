@@ -11,18 +11,18 @@
 <body>
 <header>
 <div class="wrap">
-<div class="eyebrow">Research Notes · 40 Deep Reads</div>
+<div class="eyebrow">Research Notes · 62 Deep Reads</div>
 <h1>VLA 的历史记忆该怎么建</h1>
-<p>三个专题、40 篇精读：何时把观测写成事件，以什么形式保存与找回，以及在闭环控制里怎么用</p>
+<p>四个专题、62 篇精读：何时把观测写成事件，以什么形式保存与找回，怎么在闭环控制里用，以及动作头本身怎么更快</p>
 </div>
 </header>
 <main>
 
 <section class="lead">
-<b>站点定位：</b>这里不放文献清单，只回答三个工程问题。第一，VLA 在连续观测里凭什么判断「这一刻值得写进长期记忆」——这是<a href="papers/index.html">专题一</a>；第二，写进去的东西用什么表征承载、在固定显存下怎么压缩与检索——这是<a href="papers/kv-cache-event-memory/index.html">专题二</a>；第三，这些记忆在一段真实任务里怎么被写入、检索并改变动作——这是<a href="papers/online-memory/index.html">专题三</a>。每篇都是独立子页，页首有决策卡，直接给「最小可复用件 / 主要风险 / 复现门槛」。
+<b>站点定位：</b>这里不放文献清单，只回答四个工程问题。第一，VLA 在连续观测里凭什么判断「这一刻值得写进长期记忆」——这是<a href="papers/index.html">专题一</a>；第二，写进去的东西用什么表征承载、在固定显存下怎么压缩与检索——这是<a href="papers/kv-cache-event-memory/index.html">专题二</a>；第三，这些记忆在一段真实任务里怎么被写入、检索并改变动作——这是<a href="papers/online-memory/index.html">专题三</a>；第四，历史与缓存都到位之后，连续动作头怎么把十几次积分压成一步——这是<a href="papers/flow-head/index.html">专题四</a>。每篇都是独立子页，页首有决策卡，直接给「最小可复用件 / 主要风险 / 复现门槛」。
 </section>
 
-<h2>三个专题</h2>
+<h2>四个专题</h2>
 <div class="entry">
 <a class="entry-card" href="papers/index.html">
 <div class="num">Topic 01</div>
@@ -41,6 +41,12 @@
 <h3>在线记忆</h3>
 <p>从记忆 bank、原生视频、递归折叠到控制索引的状态差分，回答「记忆怎么进动作」。核心矛盾是因果性：不能看未来，却必须在几十步之后仍拿得出当时的证据。</p>
 <div class="statrow"><span class="stat">13 篇精读</span><span class="stat">P0 × 5</span><span class="stat">P1 × 5</span><span class="stat">P2 × 3</span></div>
+</a>
+<a class="entry-card" href="papers/flow-head/index.html">
+<div class="num">Topic 04</div>
+<h3>动作头生成路径</h3>
+<p>从时域与步数解耦、流拉直与一步蒸馏到 3D／4D 先验，回答「动作头怎么更快」。核心矛盾是延迟与陈旧观测的对冲：少跑几步省下的是数值精度，拉长时域省下的是重规划次数，两者不能同时拿满。</p>
+<div class="statrow"><span class="stat">22 篇精读</span><span class="stat">P0 × 7</span><span class="stat">P1 × 9</span><span class="stat">P2 × 6</span></div>
 </a>
 </div>
 
@@ -135,7 +141,62 @@
 </div>
 <p>验收这一层不能只看成功率：同一条记忆若在不同时间尺度上被读取，证据到动作的延迟、显存峰值、以及「拿掉记忆后任务是否真的失败」都要单独报告。<a href="papers/mikasa-robo/index.html">MIKASA-Robo</a> 给广度，<a href="papers/robomme/index.html">RoboMME</a> 给同 backbone 的横评，<a href="papers/rmbench/index.html">RMBench</a> 给机制消融，三者合起来才够。</p>
 
-<h2>三条线怎么接</h2>
+<h2>专题四：动作头怎么更快</h2>
+<div class="wide">
+<table>
+<tr>
+<th>加速手段</th>
+<th>代表工作</th>
+<th>省下的是什么</th>
+<th>代价</th>
+</tr>
+<tr>
+<td>自适应减步</td>
+<td><a href="papers/adavla/index.html">AdaVLA</a></td>
+<td>按速度场曲率决定每块积分几步，省的是平均步数而不是固定步数</td>
+<td>曲率估计有噪声，延迟方差变大；不训练但依赖速度场质量</td>
+</tr>
+<tr>
+<td>时域 × 步数联合</td>
+<td><a href="papers/horizon-sampling/index.html">Yang et al.</a>、<a href="papers/anyh/index.html">AnyH</a></td>
+<td>把执行时域当变量，与求解器深度一起配比，省的是重规划次数</td>
+<td>时域拉长等于拿旧观测换延迟，场景一变就付陈旧代价</td>
+</tr>
+<tr>
+<td>在线调时域</td>
+<td><a href="papers/autohorizon/index.html">AutoHorizon</a>、<a href="papers/pace/index.html">PACE</a>、<a href="papers/chunktrust/index.html">ChunkTrust</a></td>
+<td>按不确定性、任务相位或动作专家证据决定执行几个动作</td>
+<td>判据在分布外会过于保守，退化成每步重规划，反而更慢</td>
+</tr>
+<tr>
+<td>一步蒸馏</td>
+<td><a href="papers/snapflow/index.html">SnapFlow</a>、<a href="papers/kinematic-meanflow/index.html">Kinematic MeanFlow</a>、<a href="papers/soar/index.html">SOAR</a></td>
+<td>把十步积分压成一次前向，省的是整条采样链</td>
+<td>训练管线变长，动作多峰性与精细接触精度可能一起被抹平</td>
+</tr>
+<tr>
+<td>只改训练分布</td>
+<td><a href="papers/let-it-be-simple/index.html">Let It Be Simple</a></td>
+<td>把时间步采样偏向噪声端，不加网络就得到一步策略</td>
+<td>偏置过强会牺牲多步性能；结论是否跨 backbone 成立尚未证实</td>
+</tr>
+<tr>
+<td>改先验与噪声</td>
+<td><a href="papers/dig-flow/index.html">DiG-Flow</a>、<a href="papers/prime-w0/index.html">PRIME W0</a></td>
+<td>不动采样器，改条件注入与噪声结构，让路径更短或更可信</td>
+<td>收益依赖 backbone 与数据规模，接口改动比调参复杂</td>
+</tr>
+<tr>
+<td>换表征</td>
+<td><a href="papers/dp3/index.html">DP3</a>、<a href="papers/spatialvla/index.html">SpatialVLA</a>、<a href="papers/elan4d/index.html">ELAN4D</a>、<a href="papers/corridorvla/index.html">CorridorVLA</a>、<a href="papers/3dthinkvla/index.html">3DThinkVLA</a>、<a href="papers/bridgevla-plus/index.html">BridgeVLA++</a></td>
+<td>用 3D／4D 几何先验换样本效率与跨场景泛化，不直接换速度</td>
+<td>要标定、点云或额外监督；与一步生成叠用时才影响动作头容量</td>
+</tr>
+</table>
+</div>
+<p>这一层的验收不能只看成功率：同一个模型在「10 步 + 时域 1」和「1 步 + 时域 8」下可能拿到相同的 SR，但控制频率、延迟方差、以及接触瞬变的恢复能力完全不同。读任何加速结论，都要连同 backbone、步数、时域、硬件与 batch 一起看。</p>
+
+<h2>四条线怎么接</h2>
 <div class="duo">
 <div>
 <h4>专题一决定「写不写」</h4>
@@ -149,8 +210,12 @@
 <h4>专题三决定「怎么用」</h4>
 <p>它管的是闭环：记忆在哪个控制步被读取、以什么条件检索、如何改变动作分布。产出一条能被延迟预算约束住的策略，而不是一份事后可查的档案。</p>
 </div>
+<div>
+<h4>专题四决定「多快出动作」</h4>
+<p>它管的是执行：积分几步、执行几个动作、用不用蒸馏或 3D 先验。产出是一个满足控制频率的动作源，前三个专题省下的显存与带宽，最后都要在这里兑现成延迟。</p>
 </div>
-<p>把三者接错的典型表现，是每一层单独看都很好：事件检测 F1 很高，但下游查询命中率没有提升；或者记忆检索很准，但延迟吃掉了闭环频率。验收因此要分两级——先回到 <a href="papers/ego4d-episodic-memory/index.html">Ego4D EM</a> 那类任务，给定历史与查询能否返回正确的证据区间；再到 <a href="papers/robomme/index.html">RoboMME</a> 这类设定，拿掉记忆后任务是否真的失败。</p>
+</div>
+<p>把四层接错的典型表现，是每一层单独看都很好：事件检测 F1 很高，但下游查询命中率没有提升；或者记忆检索很准，但延迟吃掉了闭环频率。验收因此要分两级——先回到 <a href="papers/ego4d-episodic-memory/index.html">Ego4D EM</a> 那类任务，给定历史与查询能否返回正确的证据区间；再到 <a href="papers/robomme/index.html">RoboMME</a> 这类设定，拿掉记忆后任务是否真的失败。</p>
 
 <h2>从哪里开始读</h2>
 <div class="route">
@@ -174,6 +239,11 @@
 <h3><a href="papers/robomme/index.html">RoboMME</a> · <a href="papers/rmbench/index.html">RMBench</a></h3>
 <p>同一 backbone 横评 14 种记忆变体，以及可做机制消融的 9 任务集。没有这一步，前面的调参无法判断是不是记忆在起作用。</p>
 </div>
+<div class="card">
+<div class="step">Step 5 · 再算延迟</div>
+<h3><a href="papers/flow-head/index.html">专题四 · 动作头生成路径</a></h3>
+<p>记忆与缓存省下来的是带宽与显存，动作头决定的是每次动作要跑几次前向。四层都到位之后，控制频率才由这里定。</p>
+</div>
 </div>
 
 <h2>站点约定</h2>
@@ -182,7 +252,7 @@
 <p>事实纪律：数字只写论文报告值，分开标注作者结论与本页分析；无法核验的细节写「未在已核验的公开材料中确认」，不做估算。每页正文 2000–3000 字，篇幅主要给方法，效果只留关键数字。图注只描述图内内容，采用「Figure N：模块与流向 / 面板 (a)(b) / 坐标轴与读点」的形式，限 1–2 句、200 字以内；表注只写口径、单位和比较对象。</p>
 </div>
 
-<p class="pagefoot">在线入口：<a href="papers/index.html">专题一</a> · <a href="papers/kv-cache-event-memory/index.html">专题二</a> · <a href="papers/online-memory/index.html">专题三</a> ｜ 仓库：<a href="https://github.com/221zhong/web-test">221zhong/web-test</a></p>
+<p class="pagefoot">在线入口：<a href="papers/index.html">专题一</a> · <a href="papers/kv-cache-event-memory/index.html">专题二</a> · <a href="papers/online-memory/index.html">专题三</a> · <a href="papers/flow-head/index.html">专题四</a> ｜ 仓库：<a href="https://github.com/221zhong/web-test">221zhong/web-test</a></p>
 </main>
 </body>
 </html>

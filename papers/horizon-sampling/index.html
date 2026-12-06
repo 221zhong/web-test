@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Horizon × Sampling Depth｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P0-2</div>
+<div class="eyebrow">Paper Deep Read · 时域×步数联合：少步不是算歪，是把分布算窄</div>
+<h1>Coupling Execution Horizon and Sampling Depth in Flow-Matching VLA Policies</h1>
+<p>Jiabing Yang、Yuan Xu、Yixiang Chen、Qisen Ma、Peiyan Li、Kai Wang、Chenhang Cui、Tao Yu、Zichen Wen、Wen Ye、Bowen Fang、Ziheng He、Xiangnan Wu、Yingda Li、Yan Huang、Liang Wang（中科院大学人工智能学院 / 中科院自动化所 NLPR / 新加坡国立大学 / 上海交通大学 / FiveAges）· ICRA 2027 投稿 · arXiv 预印本｜<a href="https://arxiv.org/abs/2610.32102">arXiv</a> · <a href="https://jiabingyang01.github.io/Horizon-Depth-VLA/">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它不改速度场，只把「积分几步」和「开环走几步」当一对变量：少步欧拉把动作云收窄到条件均值附近，短时域下损失多样性，长时域下抑制漂移，符号因此翻转。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>冻结权重上同时抬成功率、砍延迟：\(\pi_0\) 在 LIBERO-Long 从默认 \((5,10)\) 的 81.2% 换到 \((20,2)\) 的 90.5%，单步摊薄延迟 14.3 ms → 2.6 ms。机制不是「少步更准」而是「少步更窄」——\(R(2)/R(10)=0.51\)，截断把动作云收向条件均值，长开环下压住横向漂移；短时域下反而损失重绘多样性。</p>
+<dl>
+<dt>最小可复用件</dt><dd>延迟模型 \(T_{\text{call}}(N)=45.93+2.57N\) ms（\(\pi_0\)）加一张 \((s,N)\) 查表。不改权重、不加模块、不需校准集。</dd>
+<dt>主要风险</dt><dd>最优 \(N\) 随任务几何与相位漂移，论文只给单调趋势、不给 \(N^*/s\) 比例规则；\(N=1\) 结构性失效；\(\pi_{0.5}\) 的 \(H=10\) 把窗口压到 \(s\in[7,10]\)。</dd>
+<dt>复现门槛</dt><dd>三个开源 backbone、两个仿真基准、一台 Franka，官方 pipeline 在 A100 上跑。真门槛是算力与种子配对设计，不是算法。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>流匹配 VLA 里，少步积分的代价不是「精度损失」而是「方差收缩」；收缩在短时域有害、长时域有益，所以 \(N\) 与 \(s\) 必须一起调。</p>
+<p><strong>做了什么</strong>：在 \(\pi_0\)、\(\pi_{0.5}\)、GR00T-N1.7 三个冻结 checkpoint 上做 \(2\times2\) 因子设计（\(s\) 短/长 × \(N\) 深/浅），用 Proposition 1 解析刻画截断后的协方差，并在 LIBERO、RoboTwin 2.0 与真机上复现符号翻转。<strong>换来什么</strong>：\(\pi_0\) 的 \((20,2)\) 达 90.5%，比 \((5,10)\) 高 9.3 pp、单步延迟降 5.6×。<strong>代价</strong>：收益全绑定任务几何，接触密集与动态目标场景不成立。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中两格：<strong>去噪步数</strong>（\(N\) 从「精度预算」改写成「方差旋钮」）与<strong>执行时域</strong>（\(s\) 决定这份方差在开环里累积多久）。<strong>生成路径</strong>只部分涉及：不改速度场、不做蒸馏，只改步长与截断位置。</p>
+<div class="flowline"><span class="part">生成路径</span><span class="on">去噪步数</span><span class="on">执行时域</span><span>条件与先验</span><span>动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>变量</th><th>信号 / 单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>采样深度 \(N\)</td><td>前向次数（NFE），整数</td><td>每次查询 \(a+bN\)，\(\pi_0\) 为 \(45.93+2.57N\) ms</td><td>免</td><td>因果，只依赖 \(o_t\)</td></tr>
+<tr><td>执行时域 \(s\)</td><td>控制步，\(1\le s\le H\)</td><td>无额外算力，只改开环长度</td><td>免</td><td>因果，\(s\) 步内不更新观测</td></tr>
+<tr><td>预测时域 \(H\)</td><td>控制步（\(\pi_0\) 50 / \(\pi_{0.5}\) 10 / GR00T 16）</td><td>结构约束，决定 \(s\) 上限</td><td>否，需重训</td><td>—</td></tr>
+</table>
+</div>
+<p class="caption">表 1：三个部署变量的口径。\(N\) 与 \(s\) 免训练，\(H\) 由动作头结构决定。</p>
+<p>上下游假设很干净：上游是冻结的 flow-matching 头，一次前向等于一次 NFE；下游是位置或阻抗控制器，按固定周期消费 \(s\) 步动作。不依赖任何在线误差信号，方法退化成「选两个数」——这是零成本的原因，也是它无法与按置信度实时切块的自适应重规划协调的原因。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>已有工作把两个旋钮分开拧：receding-horizon 那一支扫执行时域摊薄延迟、求解器深度固定；加速那一支压步数（蒸馏、一致性），但只在短时域下评测。两边都隐含 \(N\) 与 \(s\) 正交。</p>
+<p>反例是一个符号翻转。\(\pi_0\)/LIBERO-Long 上，同种子配对的边际差 \(\Delta_s=Y_{s,2}-Y_{s,10}\) 在 \(s=5\) 为 \(-2.7\)、\(s=20\) 为 \(+3.7\)：浅采样在快速重规划下变差、长开环下变好。三个种子在 \(s=5\) 一致为负、\(s=20\) 起一致为正。若「步数越少越不准」是唯一机制，翻转不该出现。</p>
+<p>替代假设因此可证伪：<strong>截断主要改变动作分布的宽度，而不是中心</strong>。若成立，应看到质心不动、云半径随 \(N\) 单调收缩、收缩与 \(s\) 的交互可被解析预测；若截断只是把轨迹算歪，则任何时域下都该变差。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-pipeline.png" alt="流匹配 VLA 的计算-执行协同总览：上支为观测到动作块的开环执行回路，下支为样本离散度收缩与联合部署效果">
+<p class="caption">Figure 1：上部是单次查询的生成与执行回路，采样深度 \(N\) 与执行时域 \(s\) 分列两端；下部三栏依次为动作云示意、开环轨迹扇面与 \(\pi_0\) 在 LIBERO-Long 上的四格结果。</p>
+
+<h3>4.1 两个旋钮与一条成本模型</h3>
+<p>设预测时域 \(H\)、执行时域 \(s\in[1,H]\)、采样深度 \(N\)。策略在 \(t\) 收到 \(o_t\)，从 \(x^{(0)}\sim\mathcal{N}(0,I)\) 出发做 \(N\) 步前向欧拉，步长 \(\Delta\tau=1/N\)、节点 \(\tau_k=1-k/N\)：</p>
+\[ x^{(k+1)} = x^{(k)} - \tfrac{1}{N}\,v_\theta\!\left(x^{(k)},\tau_k,o_t\right),\qquad k=0,\dots,N-1 \]
+<p>终态即动作块 \(\hat{\mathbf{a}}_t\in\mathbb{R}^{H\times D_a}\)，控制器只执行前 \(s\) 步（\(a_k=\hat{a}_k,\ k\in[t,t+s-1]\)），到 \(t+s\) 用新观测重查。每次 \(v_\theta\) 都要过完整 backbone，故 \(N\) 严格等于 NFE。实测延迟是仿射而非纯比例（\(\pi_0\)，per-call 中位数）：</p>
+\[ T_{\text{call}}(N)=a+bN,\qquad a=45.93\ \text{ms},\ b=2.57\ \text{ms} \]
+<p>单步摊薄延迟、单位控制步算力、控制频率分别是</p>
+\[ T_{\text{step}}(s,N)=\frac{a+bN}{s},\qquad c=\frac{N}{s}\ \text{(NFE/步)},\qquad f_{\text{ctrl}}=\frac{1}{T_{\text{step}}+\Delta t_{\text{act}}} \]
+<p><strong>这三式决定了可信区间。</strong>代入 \(\pi_0\)：\((5,10)\) 得 \(71.63/5=14.3\) ms，\((20,2)\) 得 \(51.07/20=2.6\) ms，比值 5.6×，与表中数字吻合。但增量来源要看清——\(N\) 从 10 降到 2 只省 \(8\times2.57=20.6\) ms（约 29%），5.6 倍主要来自把 \(s\) 从 5 提到 20 再除。摘要把加速记在 solver truncation 名下，容易读反。</p>
+<p>更关键的是：所有报告配置的 \(T_{\text{step}}\) 都低于 25 Hz 硬件的 40 ms 执行周期（最大是 GR00T 的 \(55.6/2=27.8\) ms）。<strong>延迟已不是瓶颈</strong>，剩下的约束是开环漂移——这解释了降 \(N\) 为什么是白拿的：省下的时间本来用不上，能换的只有成功率。真机唯一提到延迟好处的是热节流：\((50,2)\) 把每步 1.0 NFE 压到 0.04（\(25\times\)）。</p>
+<p><strong>联合最优怎么找。</strong>论文没给解析解，只有两层：稠密 \((s,N)\) 网格热力图（Figure 3，每格 500 rollouts）读出「最优 \(N\) 随 \(s\) 变浅」；\(2\times2\) 因子设计用交互项 \(\mathcal{I}=\Delta_{\text{long}}-\Delta_{\text{short}}\) 把耦合压成一个数。操作点各不相同：\(\pi_0\) 取 \((20,2)\)；\(\pi_{0.5}\) 因 \(H=10\) 只能 \(s\le10\)，反转点在 \(s>6\)；GR00T 峰值落在发布配置 \((8,4)\) 附近（\(H=16\)，即 \(s=H/2,\ N=N_0\)）。三者不共享比例规则，论文也未给 \(N^*/s\) 的经验公式。</p>
+
+<h3>4.2 截断收缩的是方差，不是均值</h3>
+<p>Proposition 1 在高斯端点、线性流路径上把这件事算清了。设 \(p_0=\mathcal{N}(\mu,\sigma_0^2I)\)、\(p_1=\mathcal{N}(0,I)\)，边缘速度场是仿射的：</p>
+\[ v(x,\tau)=\alpha(\tau)\bigl(x-(1-\tau)\mu\bigr)-\mu,\qquad \alpha(\tau)=\frac{\tau-(1-\tau)\sigma_0^2}{\tau^2+(1-\tau)^2\sigma_0^2} \]
+<p>沿条件均值轨道 \(m(\tau)=(1-\tau)\mu\) 有 \(v\equiv-\mu\)，前向欧拉对常量场精确，故 (i) 质心不变：\(\mathbb{E}[\hat{\mathbf{a}}_N]=\mu\) 对所有 \(N\ge1\) 成立。令 \(\delta^{(k)}=x^{(k)}-m(\tau_k)\)，线性递推给出 (ii) 协方差收缩：</p>
+\[ \mathrm{Cov}(\hat{\mathbf{a}}_N)=\rho(N)\,\sigma_0^2 I,\qquad \rho(N)=\sigma_0^{-2}\prod_{k=0}^{N-1}\left(1-\frac{\alpha(\tau_k)}{N}\right)^{2} \]
+<p>边界为 \(\rho(1)=0\)（单步塌到条件期望）、\(\lim_{N\to\infty}\rho(N)=1\)；展开到一阶得 (iii) \(\rho(N)=1-c(\sigma_0)/N+\mathcal{O}(N^{-2})\)，\(c=2+\int_0^1\alpha^2\,\mathrm{d}\tau\)。操作方差增益 \(g(N)\triangleq\sqrt{\rho(N)}\) 即注入噪声在输出块里的放大倍数。</p>
+<p>实证对得上：单参数 \(\sigma_0=0.587\) 复现了 \(N\ge2\) 的全部实测云半径，误差 \(\le0.006\)；质心漂移最大 \(0.208\)（\(N=2\)，占名义幅值 3.2%），\(R(2)/R(10)=0.51\)。但线性拟合残差给出修正——最优标量映射仍留下 48% 的浅层方差无法解释，说明截断是<strong>协方差重塑</strong>而非各向同性缩放。</p>
+<p>\(N=1\) 不在这条曲线上：质心偏移翻倍（\(0.405\)），99% 方差无法解释（斜率 \(-0.02\)）。单步欧拉引入的是场近似误差而非良性正则，故短中时域全面退化：\(s=2\) 时比 \(N=10\) 低 \(26.1\) pp，\(s=20\) 时仍低 3.0 pp，要到 \(s>35\) 才追平。</p>
+
+<h3>4.3 两类误差，谁在什么区间主导</h3>
+<p><strong>数值误差</strong>（少步积分偏离目标速度场）的度量是三项几何量：质心偏移 \(\delta_\mu=\|\bar{\mathbf{a}}_{2}-\bar{\mathbf{a}}_{10}\|_2\)、云半径 \(R(N)=\frac{1}{K}\sum_i\|\hat{\mathbf{a}}_i(N)-\bar{\mathbf{a}}_N\|_2\) 及比值、浅层方差被深层线性映射解释不掉的比例。在 \(N\ge2\) 区间偏差项只有 3.2%，<strong>「数值误差」是误称</strong>——它不把轨迹算歪，只把轨迹算窄。</p>
+<p><strong>陈旧观测误差</strong>（执行端按旧观测动作）的度量是开环 rollout 的横向扇面宽度及其随 \(s\) 的累积。深解扇面是浅解的 \(2.1\times\)，与云半径推出的 \(g(10)/g(2)=2.0\) 几乎一致，中心路径对齐在总路径长度 3% 以内；绝对横向差在 \(s\approx16\) 累积到「一个单位的开环偏差」，正好在 \(s=20\) 各 seed 符号一致转正之前。</p>
+<p><strong>主导区间</strong>：\(s\le5\) 多样性损失主导，\(s\ge20\) 漂移主导，交叉点在 5 与 10 之间；\(\pi_{0.5}\) 因 \(H=10\) 把窗口压到 \(s>6\)。两条因果干预把归因钉住：按端点半径重标定初始噪声没复现收益，反而让交互项变成 \(-1.5\)、质心漂移从 0.208 翻到 0.382，说明收益必须来自沿学到的流形收缩；冻结跨重规划的噪声后，深解在 \(s=5\) 从 81.2% 崩到 42.3%、浅解只掉 5.6 pp，说明深解的优势本质是重绘随机性带来的探索多样性。</p>
+
+<h3>4.4 训练与推理的差异，以及四条失效边界</h3>
+<p>训练侧零改动，推理侧只改两个整数，可直接叠在任意 flow-matching VLA 上，也可与蒸馏叠加——但两者都改方差，叠加后最优 \(N\) 会移动，这组没测。</p>
+<p><strong>一、\(N=1\)。</strong>它不是「更少步」的极限，而是换了误差类型，工程上应把 \(N=2\) 当下界。<strong>二、多阶段求解器。</strong>同等 NFE 下欧拉全面胜出：\(\pi_0\) 在 \(s=20\)、2 NFE 时欧拉 90.5%、显式中点 72.5%、随机采样 75.1%、单步 Heun 仅 4.4%。原因是中间阶段 \(x+\frac{1}{2}h\,v_\theta(x,\tau)\) 落在训练流形外，「少步」必须配「欧拉」。<strong>三、动态目标。</strong>转台任务（5 RPM）上开环执行无论 \(N\) 多少都失败，反馈频率才是唯一要紧的变量。<strong>四、窄缝接触。</strong>毫米级间隙的插入需持续重定位，必须回到 \(s\le5\) 并加深步；论文只给定性分类（8 cm 吸引域 vs 毫米级间隙），没有阈值表。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>三个开源 checkpoint 分别为\(\pi_0\)（3B，\(H=50,N_0=10\)）、\(\pi_{0.5}\)（3B，\(H=10,N_0=10\)）、GR00T-N1.7（2B，\(H=16,N_0=4\)）。LIBERO 四 suite 各 500 episodes；RoboTwin 2.0 的 50 个双臂任务各 100 rollouts；真机为 Franka Research 3（25 Hz 阻抗控制），5 任务、每格 40 次、共 2400 次 rollout。</p>
+<div class="wide">
+<table>
+<tr><th>\(\pi_0\) / LIBERO-Long</th><th>\(N=10\)</th><th>\(N=2\)</th><th>边际差 \(\Delta\)</th><th>单步延迟</th></tr>
+<tr><td>\(s=5\)（默认）</td><td>81.2 ± 0.7</td><td>78.5 ± 1.5</td><td>−2.7</td><td>14.3 ms</td></tr>
+<tr><td>\(s=20\)</td><td>86.9 ± 2.5</td><td><b>90.5 ± 0.6</b></td><td><b>+3.7</b></td><td><b>2.6 ms</b></td></tr>
+<tr><td>交互项 \(\mathcal{I}\)</td><td colspan="2">\(\Delta_{20}-\Delta_{5}\)</td><td colspan="2"><b>+6.4 ± 2.1</b></td></tr>
+</table>
+</div>
+<p class="caption">表 2：LIBERO-Long 上的 \(2\times2\) 因子设计，成功率为 %，三个配对种子 7/8/9 的均值 ± 样本标准差。</p>
+<p><strong>四个能支撑结论的数字。</strong>① \(\pi_0\)/LIBERO-Long 的 \((20,2)\) 达 90.5%，比默认 \((5,10)\) 高 9.3 pp，单步延迟 14.3 → 2.6 ms。② RoboTwin 上 \(\pi_{0.5}\) 的交互项 \(+8.5\%\)（95% CI \([+4.9,+12.0]\)，\(p&lt;10^{-4}\)，37/50 任务为正），\((25,2)\) 相对 \((10,10)\) 延迟降 3.5×、成功率 70.8% 对 73.8%。③ 真机全时域承诺（\(s=H\)）下浅解相对深解 \(+10.0\%\)（\(\pi_0\)）、\(+6.9\%\)（\(\pi_{0.5}\)）、\(+11.3\%\)（GR00T）。④ 机制量：\(R(2)/R(10)=0.51\)、扇面比 \(2.1\times\)、冻结噪声后深解 \(-38.9\) pp 而浅解 \(-5.6\) pp。</p>
+<img class="figure" src="figures/fig3-grid.png" alt="三个 backbone 在联合执行时域与采样深度网格上的成功率热力图">
+<p class="caption">Figure 3：(a)(b)(c) 分别为 \(\pi_0\)、\(\pi_{0.5}\)、GR00T-N1.7 在 \((s,N)\) 网格上的成功率，纵轴执行时域、横轴去噪步数，颜色按面板归一化。</p>
+<p><strong>这张图怎么读。</strong>(a) 的高值带从左上往右下倾斜——\(s=2\) 时 \(N=10\) 最好（75%），\(s=50\) 时 \(N=2\) 最好（75%），这就是最优 \(N\) 随 \(s\) 变浅；(b) 纵轴被 \(H=10\) 截断，\(s=10\) 一行反而 \(N=1\) 最高（97%）；(c) 峰值带接近发布配置 \((8,4)\)。</p>
+<p><strong>这段数字不能怎么读。</strong>交互项不能跨 backbone 排名：\(s\) 与 \(N\) 的取值范围不同（\(\pi_{0.5}\) 的 \(s\le10\)、GR00T 的 \(N_0=4\)），带 \(\dagger\) 的格子还受天花板压制（\(\pi_{0.5}\) Spatial 已达 98.5%，\(\mathcal{I}=+0.3\pm1.2\)）。RoboTwin 的 70.8% 是 8-shard 去重口径，与 LIBERO 不可混算；真机每格 40 次，\(+6.9\%\) 约等于 3 次试验的差别。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 成本模型 \(a+bN\) 与摊薄式 \((a+bN)/s\)：标定两个系数就能给任意 \((s,N)\) 算预算，比「N 步就 N 倍慢」准确。② 配对因子设计：同种子同观测只换 \(N\)，是分离两类误差的最低成本做法。③ 几何诊断三件套不需标签，离线跑一次就能判断截断是「收缩」还是「算歪」。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 25 Hz 桌面臂上 40 ms 执行周期盖住了所有摊薄延迟，「降 \(N\) 换速度」没有直接收益，只体现在成功率上。② 单臂桌面任务的相位切换比双臂长程任务更密，固定 \((s,N)\) 会在相位边界失效。③ \(s=H\) 让整个 chunk 开环，物体被抓起的瞬间观测剧变，风险高于准静态任务。</p>
+</div>
+</div>
+<p><strong>能不能直接用在 \(\pi_0\)/\(\pi_{0.5}\) 上。</strong>能，不需重训：冻结权重、只改两个整数。但收益不对称——\(\pi_0\) 的 \(H=50\) 有足够时域空间，\((20,2)\) 拿得到全部收益；\(\pi_{0.5}\) 的 \(H=10\) 把窗口压到 \(s\in[7,10]\)，能调的只剩 \(N\)（10→2 只把延迟从 14.2 ms 降到 10.3 ms），交互项也只有 \(+0.3\)。照抄这套参数，\(\pi_{0.5}\) 上预期收益接近零。</p>
+<p><strong>一张离线 \((s,N)\) 表够不够。</strong>不够，但可作起点。RoboTwin 50 个任务里 \(\Delta\) 为正的只有 27/50（\(\pi_{0.5}\)，\(s=50\)），近一半不跟随全局最优，按任务分表合理、按相位分表无证据——论文从未在一条 episode 内切换 \((s,N)\)。延迟侧的风险是 \(a\) 只是 per-call 中位数、p99 未给，而 p99 才决定丢帧；闭环侧的风险是相位漂移，粗搬运段适合 \((20,2)\)、插入段必须回到 \((5,10)\)，判据却是任务级而非段级。要做在线切换得先有识别「进入接触段」的信号，本文没有提供。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先标定延迟模型。</b>同一张卡测 \(N\in\{2,5,10\}\) 的 per-call 中位数与 p99，拟合 \(a,b\)；验收：残差 &lt;5%，p99/中位数 &lt;1.3。</li>
+<li><b>先做配对因子设计，再扫网格。</b>固定种子与观测、只换 \(N\)，取 \(s\in\{\text{短},\text{长}\}\) 两档；验收：能复现 \(\Delta_{\text{short}}&lt;0&lt;\Delta_{\text{long}}\)，否则该任务不在适用区间。</li>
+<li><b>用任务几何定 \(s\)。</b>粗搬运（吸引域 &gt;5 cm）从 \(s=H/2\) 起试，窄缝插入固定 \(s\le5\)；验收：粗搬运 \((H/2,2)\) 不低于 \((5,10)\)，插入任务下降不超过 1 pp。</li>
+<li><b>\(N\) 不低于 2，求解器锁死欧拉。</b>验收：\(N=1\) 与中点法都不进候选——论文在 \(s=2\) 时分别为 \(-26.1\) pp 与 \(-18.0\) pp。</li>
+<li><b>做一次噪声冻结对照。</b>冻结 \(x^{(0)}\) 后若深解掉 &gt;20 pp、浅解掉 &lt;8 pp，说明收益来自「去探索多样性」，可放心用浅解；否则先查任务是否太简单或太动态。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Jiabing Yang, Yuan Xu, Yixiang Chen, Qisen Ma, Peiyan Li, Kai Wang, Chenhang Cui, Tao Yu, Zichen Wen, Wen Ye, Bowen Fang, Ziheng He, Xiangnan Wu, Yingda Li, Yan Huang, Liang Wang, "Coupling Execution Horizon and Sampling Depth in Flow-Matching VLA Policies", arXiv:2610.32102（ICRA 2027 投稿）。数字取自 Table I（LIBERO 因子设计与延迟行）、Table II（RoboTwin 2.0）、Table III（因果干预）、Figure 3（\((s,N)\) 网格）、Figure 4（机制诊断）与第 IV-C 节真机结果；Proposition 1 及 \(\rho(N)\)、\(g(N)\) 定义取自第 III-C 节。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径总览</a> · <a href="../adavla/index.html">AdaVLA · 自适应步数分配</a> · <a href="../autohorizon/index.html">AutoHorizon · 自适应执行时域</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

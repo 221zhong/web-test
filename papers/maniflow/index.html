@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ManiFlow｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-13</div>
+<div class="eyebrow">Paper Deep Read · 一致性流：给速度场加一个步长参数，用 EMA 自洽逼出 1 步推理</div>
+<h1>ManiFlow: A General Robot Manipulation Policy via Consistency Flow Training</h1>
+<p>Ge Yan、Jiyue Zhu、Yuquan Deng、Shiqi Yang、Ri-Zhao Qiu、Xuxin Cheng、Marius Memmel、Ranjay Krishna、Ankit Goyal、Xiaolong Wang、Dieter Fox（华盛顿大学 / UCSD / NVIDIA / AI2）· CoRL 2025 预印本｜<a href="https://arxiv.org/abs/2509.01819">arXiv</a> · <a href="https://maniflow-policy.github.io/">项目页</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">它没换 flow matching 的骨架，只给速度场多喂一个「还要走多远」的 \(\Delta t\)，再用自己的 EMA 影子在同一条插值路径上算平均速度当目标：教师是自己的过去，不是预训练 diffusion。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>ManiFlow 把 shortcut / consistency 并进标准 flow matching：速度场多一个步长输入 \(\Delta t\)，目标由 EMA 影子从 \(x_{t_1}\) 单步外推，batch 里 75% 走 flow 损失、25% 走一致性损失，单阶段、无教师。RoboTwin 5 个双臂任务 1 步 63.7%、2 步 64.5%，高于 3D Diffusion / Flow Matching 跑 10 步的 42.7% / 48.1%；真机 8 任务平均 69.6%，DP3 为 35.1%。</p>
+<dl>
+<dt>最小可复用件</dt><dd>给现有 flow 头加 \(\Delta t\) 入参、维护一份 EMA 权重、按 \(\tilde{v}_{\text{target}}=(\tilde{x}_1-x_t)/(1-t)\) 造目标，配比 3:1。不动主干、不加数据。</dd>
+<dt>主要风险</dt><dd>目标是对线性路径平均速度做单步 Euler 近似，接触与力控段误差最大，作者自己把装配类任务列为失效；\(\Delta t\) 分布、时间网格 \(T\)、EMA 动量 \(\mu\)、推理步长调度四项均未给数值。</dd>
+<dt>复现门槛</dt><dd>单机可训：2D 用 ResNet-18，3D 用去掉 max pooling 的 PointNet，动作头 2 层 MLP，每任务 10–100 条示教；额外开销是训练时多一次 EMA 前向。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>训练目标替换，不是新架构——把速度场改成以步长为条件，再用同一模型的 EMA 版本在流轨迹上自洽，把 10 步采样压到 1–2 步，单阶段、无教师。</p>
+<p><strong>做了什么：</strong>\(v_\theta\) 增加第三个参数 \(\Delta t\)；在 \(x_{t_1}\) 处用 EMA 模型预测速度、外推 \(\tilde{x}_1\)，把 \(x_t\to\tilde{x}_1\) 的平均速度当回归目标；\(\Delta t\) 改为 \([0,1]\) 连续采样，\(t\) 用 Beta 分布偏向高噪声端。</p>
+<p><strong>换来什么：</strong>RoboTwin 5 个双臂任务 1 步 63.7%，超过两个基线跑 10 步；CALVIN 上当 3D-DA 的动作头，1 步平均完成 3.67 条指令，优于原 25 步 DDPM 的 3.35。<strong>代价：</strong>接触密集任务退化，DiT-X 的增益只有曲线没有数值表。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>主命中一格：<strong>去噪步数</strong>——不改数据、不改执行时域、不改评测，只改一次前向能推进多远；<strong>条件与先验</strong>、<strong>动作接口</strong>部分命中（DiT-X 与 4/16/64 的块长），都与步数耦合但不是独立贡献。</p>
+<div class="flowline"><span>生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span class="part">动作接口</span><span>评测</span></div>
+<table>
+<tr><th>环节</th><th>信号</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>生成</td><td>速度场 \(v_\theta(x_t,t,\Delta t)\)</td><td>1–2 步（消融到 10 步）</td><td>否，需重训</td><td>因果，观测历史 2 帧</td></tr>
+<tr><td>目标构造</td><td>EMA 影子给出的平均速度</td><td>每样本多 1 次前向</td><td>否，仅训练期</td><td>不进推理图</td></tr>
+<tr><td>动作接口</td><td>连续关节 / 末端动作块</td><td>4 / 16 / 64 步</td><td>—</td><td>开环执行 + 时间集成</td></tr>
+</table>
+<p>对上游假设很轻：2 帧观测历史加一段动作块就能接。对下游很重：<strong>动作块要开环执行完</strong>，真机靠 64 步块加时间集成抹平抖动。所以 1 步的优势只在「每步重新出块」的闭环里兑现，chunk 缓存式执行会把它吃掉。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>标准 flow 头要 10 步以上 Euler 积分，延迟随步数线性增长，而闭环频率常在 10 Hz 量级。已有的少步方案各有代价：Consistency Policy 一类先训 diffusion 教师再蒸馏，两阶段、目标与策略损失不对齐；shortcut / 一致性流一类给速度场加步长条件，可单阶段做，但多用于图像生成，没人在高维动作块上验证。</p>
+<p>高维放大了这个问题：多指手把动作推到 20 维以上，块长 16 或 64，一个块就是上千维的联合分布，作者认为少步采样的离散化误差会在块内累积。</p>
+<p><strong>可证伪的假设：</strong>在 \(x_t=(1-t)x_0+tx_1\) 上，「\(x_t\to\tilde{x}_1\) 的平均速度」能被单步 Euler 外推足够准确、且稳定到可当标签。条件是路径接近直线、速度场在块内平滑；一旦需要急停、换向或力控修正，单步平均就会过冲——作者的失效分析正落在这条上。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-architecture.png" alt="ManiFlow 总览：示教数据经视觉编码器进入 DiT-X，输出动作序列，训练端联合优化 flow matching 与一致性训练">
+<p class="caption">Figure 1：左侧示教数据经视觉编码器得到视觉 token，与语言、本体、噪声动作 token 一起进 DiT-X；右侧动作序列经 ODE 求解输出，训练端同时优化 flow matching 与一致性两项。</p>
+
+<h3>4.1 三路条件怎么进网络：DiT-X</h3>
+<p>视觉两选一：2D 用从零训练的 ResNet-18；3D 沿用 DP3 的轻量 PointNet，但<strong>去掉 max pooling</strong>，保留逐点特征，理由是压缩会丢精细几何。点云密度按场景给：裁剪过的 128–256 点，杂乱场景 2048–4096 点。语言用冻结的 T5，512 维；本体用 2 层 MLP，训练时以概率 \(p\) 逐步 mask，防止策略绕过视觉走捷径（\(p\) 未给）。时间步与 \(\Delta t\) 不进 token 序列，走 AdaLN-Zero。</p>
+<p>DiT-X 的改动只有一句：AdaLN-Zero 生成的 scale / shift 不只作用在 self-attention 与 FFN，<strong>也作用在 cross-attention 的输入与输出上</strong>——按条件选择性放大或压低某批视觉、语言 token，而不是让它们等权参与注意力。相比 MDT 多一层条件调制，代价是少量额外计算（只说 modest，未给 FLOPs）。</p>
+<p>这部分有消融但只有曲线：10 个 MetaWorld 语言条件任务上 DiT-X 比 DiT、MDT 收敛更快、最终成功率更高；「去掉 cross-attention 上的 AdaLN-Zero」只给了动作误差与成功率两条曲线，<strong>没有数值表</strong>。只能读趋势：「加了比不加好」成立，「好多少」无法引用。</p>
+
+<h3>4.2 一致性项怎么加在 flow 目标上</h3>
+<img class="figure" src="figures/fig2-consistency.png" alt="一致性训练示意：在同一条流轨迹上采样多个中间点，学习把任一点映射回目标动作并保持自洽">
+<p class="caption">Figure 2：沿同一条流轨迹采样 \(x_t\)、\(x_{t_1}\)、\(x_{t_2}\)，训练时把任一中间点映射回目标动作 \(x_1\)，并约束同轨迹上的点互相自洽。</p>
+<p>基础项不变，仍是直线路径上的速度回归：</p>
+\[ \mathcal{L}_{\text{FM}}(\theta)=\mathbb{E}_{x_0,x_1,t}\left[\left\lVert v_\theta(x_t,t,0)-(x_1-x_0)\right\rVert^2\right] \]
+<p>第三个参数置 0 表示「瞬时速度」，与 shortcut 模型一致。一致性项要求模型在给定较大步长时直接预测这一步的平均速度，构造分三步：</p>
+\[ t_1=\mathrm{clip}(t+\Delta t,\,0,\,1),\qquad x_{t_1}=(1-t_1)x_0+t_1x_1 \]
+\[ v_{t_1}=v_{\theta^-}\!\left(x_{t_1},\,t_1,\,\Delta t'\right),\qquad \tilde{x}_1=x_{t_1}+(1-t_1)\,v_{t_1} \]
+\[ \tilde{v}_{\text{target}}=\frac{\tilde{x}_1-x_t}{1-t} \]
+<p>\(\theta^-\) 是 \(\theta\) 的指数滑动平均，\(\Delta t,\Delta t'\sim\mathcal{U}[0,1]\) 是两个独立步长。读法：先用 EMA 从 \(x_{t_1}\) 再走一步、外推终点 \(\tilde{x}_1\)，再把位移除以剩余时间 \(1-t\)，得到这一段应有的平均速度：</p>
+\[ \mathcal{L}_{\text{CT}}(\theta)=\mathbb{E}_{t,\Delta t}\left[\left\lVert v_\theta(x_t,t,\Delta t)-\tilde{v}_{\text{target}}\right\rVert^2\right] \]
+<p>两项等权相加，但<strong>实现上不是乘损失系数，而是按样本配比</strong>：每 batch 75% 走 \(\mathcal{L}_{\text{FM}}\)（此时 \(\Delta t=0\)），25% 走 \(\mathcal{L}_{\text{CT}}\)。3:1 是全文唯一给出的配比，没有配比消融。</p>
+<p>两个易漏的实现点。<strong>其一，EMA 不是可选项</strong>：一致性目标依赖未来时刻的可靠速度，用正在更新的当前模型会自举出振荡，但动量 \(\mu\) 未给。<strong>其二，边界靠裁剪与分母</strong>：\(t_1\) 用 clip 压回 \([0,1]\)，而 \(1-t\) 在分母上，\(t\to1\) 时目标会爆；算法里 \(t\) 取自离散网格 \(\{0,\tfrac1T,\dots,\tfrac{T-1}{T}\}\)，天然避开 \(t=1\)，但网格大小 \(T\) 未给。作者一方面称「连续时间、去掉离散偏置」，一方面 \(t\) 仍走离散网格、只有 \(\Delta t\) 连续——「连续」指步长而非时间点。</p>
+<p>与 shortcut 的分野：shortcut 约束「两步小步 = 一步大步」的复合一致性，ManiFlow 只约束「中间点到终点的平均速度」，训练更省但少一层误差校正；消融里两者在 7 个任务上平均 76.2 与 78.0，同表标准差 2.8–3.6，差距不显著。</p>
+
+<h3>4.3 训练与推理的差异</h3>
+<p>训练侧三处不对称。<strong>时间采样</strong>：flow 分支的 \(t\) 用 \(\text{Beta}(\alpha=1.0,\beta=1.5)\) 乘截断 \(s=0.999\)，压向高噪声端；一致性分支用离散均匀。<strong>条件形式</strong>：预测「相对步长」而非「绝对目标时刻」，作者对比过绝对模式，相对更好。<strong>前向次数</strong>：一致性分支每样本多跑一次 EMA 前向。</p>
+<p>推理侧是标准 Euler 积分，步长 \(1/K\)；因为模型见过 \(\Delta t=1\)，\(K=1\) 时一步从纯噪声跨到动作。主推 2 步（RoboTwin 均值最高 64.5），1 步用于把 3D-DA 的 25 步 DDPM 头直接换掉这类极延迟场景；两者是同一 checkpoint 上只改步数。消融曲线不单调：1 步 63.7、2 步 64.5、4 步 61.6、8 步 61.7、10 步 61.9，<strong>步数越多反而略降</strong>。合理解释是一致性项把模型拉向大步长平均速度，多步积分时每步都在用与训练分布不完全匹配的小步长；论文没解释，只把 2 步当最优，<strong>推理端步长调度也未给</strong>。</p>
+
+<h3>4.4 空缺与失效条件</h3>
+<p>四处空缺影响复现：时间网格 \(T\)、EMA 动量 \(\mu\)、推理步长调度、DiT-X 的层数与宽度。前三条决定能否复现 1 步效果，第四条决定能否复现参数量。</p>
+<p>失效条件是作者自己写的：需要精细接触信息与力反馈的任务——精密装配、柔顺插入——会失败，因为这套方法只建模运动学，没有触觉与力控。这与 4.2 的分析一致：一致性目标本质是对路径做平均，接触瞬间速度分段突变，平均必然抹平。论文也没讨论多峰动作：\(\tilde{v}_{\text{target}}\) 对给定 \((x_t,x_{t_1})\) 是确定值，1 步平均可能落在两峰之间。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>协议：仿真 12 个灵巧任务（Adroit 3、DexArt 4、RoboTwin 1.0 双臂 5），示教数 10 / 100 / 50；多任务用 MetaWorld 48 任务。基线为 Diffusion / Flow Matching Policy（同 ResNet-18），3D 侧为 DP3 与作者补的 3D Flow Matching*。真机 3 平台 8 任务：Franka 单臂、双 xArm 7 加 Ability Hand、Unitree H1 人形（28 自由度）。数字为三次种子均值。</p>
+<div class="wide">
+<table>
+<tr><th>方法（观测）</th><th>RoboTwin 5</th><th>Adroit 3</th><th>DexArt 4</th><th>平均</th></tr>
+<tr><td>Diffusion Policy（图像）</td><td>28.8</td><td>38.1</td><td>53.6</td><td>39.4</td></tr>
+<tr><td>2D ManiFlow（图像）</td><td>46.1</td><td>74.3</td><td>56.3</td><td><b>56.5</b></td></tr>
+<tr><td>3D Diffusion Policy（点云）</td><td>42.7</td><td>77.8</td><td>60.6</td><td>57.4</td></tr>
+<tr><td>3D Flow Matching*（点云）</td><td>48.1</td><td>77.1</td><td>61.7</td><td>59.9</td></tr>
+<tr><td>3D ManiFlow（点云）</td><td><b>61.9</b></td><td><b>78.6</b></td><td><b>63.2</b></td><td><b>66.5</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 1：三个灵巧基准的成功率（%），每格为三次种子均值，任务内平均后跨任务再平均。</p>
+<div class="wide">
+<table>
+<tr><th>RoboTwin 5 双臂任务</th><th>步数</th><th>平均成功率</th></tr>
+<tr><td>3D Diffusion Policy</td><td>10</td><td>42.7</td></tr>
+<tr><td>3D Flow Matching*</td><td>10</td><td>48.1</td></tr>
+<tr><td>3D ManiFlow</td><td>1</td><td>63.7</td></tr>
+<tr><td>3D ManiFlow</td><td>2</td><td><b>64.5</b></td></tr>
+<tr><td>3D ManiFlow</td><td>10</td><td>61.9</td></tr>
+</table>
+</div>
+<p class="caption">Table 2：推理步数与成功率（%）的关系，同一批 5 个任务、同一 checkpoint，只改 Euler 步数。</p>
+<p><strong>三个可引用的数字。</strong>① 双臂 5 任务：1 步 63.7 比 10 步的 3D Flow Matching* 48.1 高 15.6 个百分点，全文最强的一条。② 真机 8 任务：分布内 71.0%、未见物体 67.4%，DP3 为 37.6% 与 31.1%，合并 69.6% 对 35.1%，相对提升 98.3%。③ CALVIN 零样本长程：当 3D-DA 的动作头，1 步平均完成 3.67 条指令，原 25 步 DDPM 为 3.35；5 指令链 55.9% 对 41.2%。所谓 25 倍加速是<strong>步数比</strong>，不是墙钟。</p>
+<p><strong>这段数字不能怎么读。</strong>第一，对比都在同一编码器、同一动作头上做，比的是训练目标，不是「这套系统比 π0 强」；与 π0 只在 RoboTwin 2.0 的 4 个任务上比，是「从零点云策略」对「大规模预训练后微调的 π0」，每任务 50 条示教，其中 Open Laptop 一项 π0 反而赢（70.0 对 66.7）。第二，<strong>论文未给任何毫秒级延迟或 Hz 数</strong>，「1 步快 10 倍」是结构推断。第三，附录称 2D 相对提升 32.9%、3D 为 16.2%，主表算出来是 43.4% 与 15.9%，<strong>以主表为准</strong>。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 目标构造可整段搬：已有 flow 头加 \(\Delta t\) 入参与一份 EMA 权重就能试少步。② 3:1 样本配比很便宜，只改 dataloader。③ 相对步长条件优于绝对时刻，换头也成立。④ 把 AdaLN 调制加到 cross-attention 出入口是两行改动，可作多模态条件的默认起点。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 「平均速度可由单步 Euler 近似」在接触、换向、力控段不成立，作者已承认装配类失败。② 「1 步不掉点」只在运动学主导的拾放、倒水上验证。③ 「3:1 通用」无消融，换任务或动作维度需重扫。④ 真机 64 步块加时间集成掩盖了单步误差；桌面操控若用 4–8 步短块闭环，误差会直接进控制环。</p>
+</div>
+</div>
+<p><strong>延迟与闭环风险。</strong>只报步数不报时间是缺口：训练端多一次前向，推理端省 8–9 次，理论上净赚，但 1 步的墙钟取决于 DiT-X 深度与 action token 数，两项都没给。闭环上更实际的风险是<strong>误差无信号</strong>：1 步没有中间步可查，错了只能等任务失败。接触密集场景建议保留 2 步并加动作幅值门控。</p>
+<p><strong>最小改造。</strong>在自有 flow 头上做三件事：复制 EMA 权重（\(\mu\) 从 0.995 起扫）、给网络加 \(\Delta t\) 标量嵌入、按 4.2 造 \(\tilde{v}_{\text{target}}\) 并让 25% 样本走这项。验收：1 步成功率不低于 10 步的 95%，2 步与 10 步差在 1 个百分点内；达不到先查 EMA 动量与 \(1-t\) 的数值稳定性。</p>
+<p><strong>与 SnapFlow 的差别。</strong>SnapFlow 走渐进自蒸馏：分阶段训练，每阶段把上一阶段模型冻结当教师，逐步砍半步数。ManiFlow 不设阶段，教师始终是当前模型的 EMA 影子，两项在同一 batch 更新。前者有明确的误差校正链条，后者单阶段、无教师、成本低，但少了「大步长 = 两个小步长复合」的约束——这可能是它要 2 步而非 1 步取最优的原因。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先复现 flow 基线。</b>同编码器跑 10 步 flow matching，对上 3D Flow Matching* 的 48.1（RoboTwin 5 任务）；差超过 2 个百分点先查动作块长度与示教数。</li>
+<li><b>保留 \(\Delta t=0\) 语义。</b>flow 分支必须显式喂 0，否则「瞬时速度」与「平均速度」混在一个嵌入里；验收：损失曲线与改造前重合。</li>
+<li><b>EMA 动量从 0.995 起扫。</b>论文未给 \(\mu\)，按 0.99 / 0.995 / 0.999 各跑一次；判据是一致性损失不振荡（相邻 1k 步均值波动小于 5%）。</li>
+<li><b>步数曲线画全。</b>测 1 / 2 / 4 / 10 四档；若 1 步比 2 步低超过 3 个百分点，说明 \(\Delta t\) 采样没覆盖到 1。</li>
+<li><b>接触任务单列。</b>插入、拧紧、插拔各选一个，与拾放分开报；1 步掉超过 10 个百分点就退回 2 步。</li>
+<li><b>补测墙钟。</b>按 batch=1 报单次前向毫秒数与端到端控制频率，否则「少步=更快」无法验证。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Ge Yan, Jiyue Zhu, Yuquan Deng, Shiqi Yang, Ri-Zhao Qiu, Xuxin Cheng, Marius Memmel, Ranjay Krishna, Ankit Goyal, Xiaolong Wang, Dieter Fox, "ManiFlow: A General Robot Manipulation Policy via Consistency Flow Training", arXiv:2509.01819（CoRL 2025 预印本）。数字取自 Table 1（12 个灵巧任务主表）、附录 Few-step Inference 表、附录真机 8 任务表、附录 CALVIN 表与 Time Scheduler 消融表；方法公式取自第 2 节 (1)–(2) 与附录算法 2，训练配比与 EMA 说明取自附录 A.3。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四总览 · 动作头生成路径</a> · <a href="../consistency-policy/index.html">Consistency Policy · 教师蒸馏路线</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏一步生成</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

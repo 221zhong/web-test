@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ELAN4D｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P2-19</div>
+<div class="eyebrow">Paper Deep Read · 4D 监督：正运动学就够造标签，不必上深度相机</div>
+<h1>ELAN4D: Embodiment-Centric 4D Supervision for Vision-Language-Action Models via Plug-and-Play Adaptation</h1>
+<p>Zeyuan He、Bowen Yang、Zhirui Fang、Keru Zhou、Lei Jiang、Jingjing Qian、Fan Mo、Junchi Yan、Philip Torr、Xiu Li、Li Jiang、Jialin Yu（牛津 / 港中大深圳 / 清华 / 上交 / UCL / 剑桥 / 巴斯 / 深圳河套）· CoRL 2026 投稿模板（arXiv 预印本，2026-05）｜<a href="https://arxiv.org/abs/2605.30484">arXiv</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">把「未来动力学」从预测画面/点云降级成本体关节点的三维位移，用正运动学白送标签；监督只挂在动作专家旁一条残差支路上，梯度在入口被切断，推理时解码器扔掉。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>值得抄的是标签的造法，不是「4D」这个词：给定运动链与关节角，正运动学直接算出机械臂关键点的未来位移，一小时数据不到 1 CPU-分钟，比 SAM 加追踪器便宜几个数量级。监督挂在动作专家的零初始化残差支路上，梯度在入口被切断，VLM 主干完全不接收轨迹损失。LIBERO-Plus 上 \(\pi_{0.5}\) 73.6%→78.2%、\(\pi_0\) 53.6%→67.6%，但增益集中在 background（+9.0）与 robot init（+5.2），camera 只有 +4.0。</p>
+<dl>
+<dt>最小可复用件</dt><dd>目标 \(\mathbf{Y}_t\in\mathbb{R}^{H\times K\times 3}\)（\(\Delta\mathbf{P}=\mathbf{P}_{t+h}-\mathbf{P}_t\)，\(\mathbf{P}=\mathrm{FK}(\mathbf{q})\)）加三件套：\(\widetilde{\mathbf{u}}_t=\mathbf{u}_t+\mathrm{Proj}(b_\psi(\mathrm{sg}(\mathbf{u}_t)))\)、零初始化 \(\mathrm{Proj}\)、\(\ell_1\) 损失且 \(\lambda=0.1\)。</dd>
+<dt>主要风险</dt><dd>只督本体，物体运动不进监督——whole-scene 对照 79.3% 反比本文高 1.1。相机扰动增益最小。推理保留支路，<strong>不是零计算开销</strong>，参数量与延迟论文未给出。</dd>
+<dt>复现门槛</dt><dd>8 张 GH200、30K 步、学习率 2.5e-5、batch 64，基线同口径重训。前置是运动链标定与逐步关节角日志，缺其一整套不成立。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>把「预测未来」做便宜：不用深度、点云、追踪器，用本体关键点三维位移当 4D 标签，靠梯度隔离把辅助任务关在动作专家内部，推理接口不变。</p>
+<p><strong>做了什么。</strong>正运动学把关节角映射成 \(K\) 个关键点（臂关节加末端）坐标，取未来 \(H\) 步相对当前几何的位移作目标；动作专家每层旁挂 ControlNet 式残差支路，输出经零初始化投影加回主路径；支路末端接轻量轨迹解码器，以当前关键点为条件预测未来位移。</p>
+<p><strong>换来什么、代价。</strong>LIBERO 近饱和（94.2→95.0、96.9→97.0），收益主要落在分布外：LIBERO-Plus 上 \(\pi_{0.5}\) +4.6、\(\pi_0\) +14.0，真机三任务 50→80、15→65、5→45。代价是微调 30K 步不冻主干；解码器推理丢弃但支路常驻，每步多算一次注意力；只监督本体，物体主导任务作者自认不在范围。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>六个格子里没有一格是主命中，这本身就是结论：这篇<strong>不改求解器、不改接口</strong>，只往动作专家的特征流插一条训练期支路。<strong>条件与先验</strong>算半个——4D 目标确是新条件，但只在训练期存在，属「特权监督」而非特权输入。<strong>生成路径</strong>算半个：ODE、步数、调度没动，只改速度场由哪条特征算出。</p>
+<div class="flowline"><span class="part">生成路径</span><span>去噪步数</span><span>执行时域</span><span class="part">条件与先验</span><span>动作接口</span><span>评测</span></div>
+<table>
+<tr><th>信号</th><th>单位</th><th>预算或步数</th><th>训练是否可免</th><th>在线性</th></tr>
+<tr><td>4D 目标 \(\mathbf{Y}_t\)</td><td>米（误差报 cm）</td><td>监督未来 \(H\) 步全部关键点</td><td>否，需 30K 步微调</td><td>训练用未来真值，推理不用</td></tr>
+<tr><td>残差支路 \(\mathbf{C}_t\)</td><td>特征维 \(d\)</td><td>每层一次注意力加一条线性</td><td>否，随主干一起训</td><td>每步在线，推理保留</td></tr>
+<tr><td>轨迹解码器</td><td>cm（ADE）</td><td>仅训练期前向</td><td>是，推理整块丢弃</td><td>不在线</td></tr>
+</table>
+<p>在线性上完全因果：标签来自示教里未来 \(H\) 步关节角的回溯，不是 oracle 泄漏；推理只用当前观测与本体状态。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>现有 VLA 从当前观测直接回归动作，没有显式建模「我这一动会让世界怎样」，作者认为这是分布外失效的根因之一。<strong>2D 预测</strong>（未来 RGB、深度）标签好拿，但监督落在外观层，容量容易花在重建背景纹理上。<strong>3D 点轨迹</strong>（GeoPredict、Pri4R）把监督提到几何层，代价翻上来：Pri4R 依赖稠密空间追踪器，一小时视频要 4 GPU-小时以上预处理；GeoPredict 把轨迹预测塞进 VLM，逼预训练表征承担它没训过的低层动力学任务，表征漂移反噬泛化。</p>
+<p>由此有一条可证伪的假设：<strong>「动作相关的未来动力学，可以用本体自身的稀疏点轨迹充分代理」</strong>，前提是成败主要由自身运动决定、物体被动跟随。<strong>本页判断：</strong>把场景换成体动力学是它便宜的全部原因，也是上限的全部原因——whole-scene 对照多出的 1.1 个点就是这层抽象丢掉的信息；失效边界见 4.5，论文未量化。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-architecture.png" alt="ELAN4D 方法总图：VLM 主干与动作专家、Control Layer 内部结构、Track Decoder 内部结构">
+<p class="caption">Figure 1：左为整体数据流，图像与指令 token 进 VLM 主干，含噪动作 token 进带 Control Layer 的动作专家，两个解码器分别出未来动作与未来 4D 轨迹；中为 Control Layer，紫色残差支路经零初始化线性加回蓝色主路径；右为轨迹解码器，当前 3D 关键点与支路特征各过一层 MLP 后拼接融合。</p>
+
+<h3>4.1 输入与 4D 目标的构造</h3>
+<p>策略每步吃语言 \(\mathbf{L}\)、多视角图像 \(\mathbf{I}_t\)、本体状态 \(\mathbf{q}_t\)，输出 \(H\) 步动作块，每步 \(\mathbf{a}_t=[\Delta\mathbf{x}_t,\Delta\boldsymbol{\theta}_t,g_t]\in\mathbb{R}^7\)；基座是 \(\pi_0\) 与 \(\pi_{0.5}\)，即 PaliGemma 主干加条件 flow matching 的动作专家。</p>
+<p>4D 的定义就一句：<strong>关键点的三维坐标加时间</strong>。选定本体关键点 \(\mathcal{K}=\{1,\dots,K\}\)（大臂关节加末端），用已知运动链映射到基座系下的笛卡尔位置 \(\mathbf{p}_t^k=\mathrm{FK}_k(\mathbf{q}_t)\in\mathbb{R}^3\)，整组记为 \(\mathbf{P}_\tau\in\mathbb{R}^{K\times 3}\)。目标取<strong>相对当前几何的位移</strong>：</p>
+\[ \Delta\mathbf{P}_{t+h}=\mathbf{P}_{t+h}-\mathbf{P}_t,\qquad \mathbf{Y}_t=\left[\Delta\mathbf{P}_{t+1},\dots,\Delta\mathbf{P}_{t+H}\right]\in\mathbb{R}^{H\times K\times 3} \]
+<p>取相对量有两个好处：与动作块的增量表示同构，量纲对得上；对工作空间中的平移不变，网络不必记绝对坐标。\(K\) 按本体给：LIBERO 与 LIBERO-Plus 取 8（7 关节加 1 末端），RoboTwin2.0 双臂取 14（6+6 关节加 1+1 末端），真机取 7。</p>
+<p><strong>标签成本是最硬的一处。</strong>关键点由正运动学解析给出，无遮挡、无估计误差；一小时数据不到 1 CPU-分钟，而 SAM 加追踪器抽全场景轨迹要 4 GPU-小时以上。4D 监督通常隐含的深度相机、点云、视频追踪，这里一件都不要。</p>
+
+<h3>4.2 残差支路：在哪加、怎么隔离梯度</h3>
+<p>为什么不加在 VLM 里？辅助目标会把预训练表征拉走。论文用线性 CKA 对照：让 VLM 带 track query 预测轨迹，逐层相似度相对微调基线明显下降；走支路则基本贴合。这条证据支撑了架构选择，也是它区别于 GeoPredict 的关键。</p>
+<p>设动作专家产出的特征为 \(\mathbf{u}_t\)，支路写成</p>
+\[ \widetilde{\mathbf{u}}_t=\mathbf{u}_t+\mathrm{Proj}(\mathbf{C}_t),\qquad \mathbf{C}_t=b_\psi\!\left(\mathrm{sg}(\mathbf{u}_t)\right) \]
+<p>三个细节决定它能不能插上就用。其一，<strong>入口 stop-gradient</strong>：\(\mathrm{sg}(\cdot)\) 让 \(\mathcal{L}_{\text{track}}\) 到不了上游，VLM 与原始动作路径都不被 4D 目标改写。其二，<strong>\(\mathrm{Proj}\) 零初始化</strong>：训练起点支路贡献恒为零，\(\widetilde{\mathbf{u}}_t=\mathbf{u}_t\)，预训练行为在第一步完全保留，辅助损失不会在早期打散动作分布。其三，<strong>两个损失分工</strong>：\(\mathcal{L}_{\text{act}}\) 更新主路径与支路（否则残差学不到对动作有用的东西），\(\mathcal{L}_{\text{track}}\) 只更新支路与解码器——这才是「梯度隔离」的实际含义。</p>
+
+<h3>4.3 轨迹解码器与损失</h3>
+<p>解码器要解决的是：支路特征 \(\mathbf{C}_t\in\mathbb{R}^{H\times d}\) 只含时序信息，不知道机器人现在在哪，而位移目标强烈依赖当前位形（同样的关节增量，在伸展位与折叠位产生的位移方向完全不同）。于是把当前关键点也编进去：点 MLP 编 \(\mathbf{P}_t\in\mathbb{R}^{K\times 3}\)，控制 MLP 编 \(\mathbf{C}_t\)，两者在 \(H\)、\(K\) 两维广播后拼接，过带残差块的融合 MLP：</p>
+\[ \widehat{\mathbf{Y}}_t=\mathrm{MLP}_{\text{fusion}}\!\left(\mathrm{MLP}_{\text{ctrl}}(\mathbf{C}_t)\oplus\mathrm{MLP}_{\text{point}}(\mathbf{P}_t)\right)\in\mathbb{R}^{H\times K\times 3} \]
+<p>损失对所有未来步、所有关键点取 \(\ell_1\) 平均：</p>
+\[ \mathcal{L}_{\text{track}}=\frac{1}{HK}\sum_{h=1}^{H}\sum_{k=1}^{K}\left\|\widehat{\Delta\mathbf{p}}_{t+h}^{k}-\Delta\mathbf{p}_{t+h}^{k}\right\|_1,\qquad \mathcal{L}=\mathcal{L}_{\text{act}}+\lambda_{\text{track}}\mathcal{L}_{\text{track}} \]
+<p>选 \(\ell_1\) 是因关节角估计偶有噪声，\(\ell_1\) 更稳；\(\lambda_{\text{track}}=0.1\)，全部实验固定，没有敏感性曲线。监督密度也值得注意：不是只督末端或最后一步，而是 \(H\times K\) 个位移全督，逼支路学稠密的短期动力学场，而不是终点回归器。</p>
+
+<h3>4.4 训练与推理的差异：零新输入，不是零开销</h3>
+<p>推理丢弃轨迹解码器，不再需要当前关键点输入，也不再输出未来量，输入输出与基座策略完全一致——这部分是干净的。但<strong>支路留在动作专家里</strong>（原文「只保留学到的残差控制支路」），每步前向都要多跑一遍支路里的注意力与那条线性；参数量、FLOPs、延迟论文都没给（<strong>论文未给出</strong>）。严格讲这是「零新输入、零接口变更」，不是「零计算开销」。</p>
+<p>训练也不轻：30K 步、8 张 GH200、batch 64、学习率 2.5e-5，基线同口径，增益不是多训换来的。零初始化加 stop-grad 买收敛稳定——「只加支路不加 4D 损失」得 73.3%，与基线 73.6% 持平（−0.3，噪声内）。</p>
+
+<h3>4.5 失效条件</h3>
+<p>一、<strong>本体不主导</strong>：任务成败取决于物体自身运动（倒水、可形变、被外力推动）时，本体轨迹与成功条件解耦，监督正确但无用。二、<strong>拿不到运动链</strong>：人类视频、只有末端位姿的黑盒接口、运动链不全的自制夹爪都造不出目标；\(K\) 与拓扑绑定，换本体必须重设。三、<strong>视觉域偏移</strong>：相机扰动下增益只有 +4.0，4D 监督锁的是动作侧时序一致性，对「看到的画面不一样」没有直接作用。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>设置：LIBERO 四套件（约 2K 条示教，未用 LIBERO-Plus 增广数据）、LIBERO-Plus 七类系统扰动、RoboTwin2.0 双臂八种未见设置（每任务 100 trials）、真机三类任务（每类 50 条示教、20 次评测）。表内为成功率百分比。</p>
+<div class="wide">
+<table>
+<tr><th>设置</th><th>基线</th><th>ELAN4D</th><th>差值</th><th>协议</th></tr>
+<tr><td>LIBERO 总分（\(\pi_0\)）</td><td>94.2</td><td>95.0</td><td>+0.8</td><td>四套件平均；Long 85.2→91.8（+6.6）</td></tr>
+<tr><td>LIBERO 总分（\(\pi_{0.5}\)）</td><td>96.9</td><td><b>97.0</b></td><td>+0.1</td><td>对照 Pri4R 96.3、GeoPredict 96.6</td></tr>
+<tr><td>LIBERO-Plus（\(\pi_0\)）</td><td>53.6</td><td>67.6</td><td>+14.0</td><td>七类扰动 × 四套件</td></tr>
+<tr><td>LIBERO-Plus（\(\pi_{0.5}\)）</td><td>73.6</td><td><b>78.2</b></td><td>+4.6</td><td>全表最高，次高 GuidedVLA 75.4</td></tr>
+<tr><td>RoboTwin2.0（\(\pi_{0.5}\)）</td><td>32</td><td>37</td><td>+5</td><td>八种未见设置，每任务 100 trials</td></tr>
+<tr><td>真机三任务均值</td><td>23</td><td>63</td><td>+40</td><td>三类任务各 20 trials</td></tr>
+</table>
+</div>
+<p class="caption">表 1：四个基准的总分对比，右列注明每个数字的评测协议与分母。</p>
+<p><strong>OOD 的分布比总分有信息。</strong>LIBERO-Plus 七维上 \(\pi_{0.5}\) 的增益：background +9.0（82.4→91.4）、robot init +5.2（65.5→70.7）、camera +4.0（59.7→63.7）、noise +7.8、light +2.8、language +2.5、layout +1.1。摘要点名的三类里只有 background 大幅提升，camera 是本文较弱的一项。</p>
+<img class="figure" src="figures/fig2-realworld.png" alt="真机三类任务成功率柱状图，π0.5 与 ELAN4D(π0.5) 对比">
+<p class="caption">图 2：真机三类任务成功率（%）。灰色为 \(\pi_{0.5}\) 基线，绿色为 ELAN4D(\(\pi_{0.5}\))；四组依次为视觉鲁棒（50→80）、空间泛化（15→65）、时序推理（5→45）与合计（23→63）。</p>
+<p><strong>贡献来源。</strong>LIBERO-Plus 消融：只加支路不加 4D 损失 73.3（−0.3），参数不是来源；把 4D 预测放进 VLM（关键点编成 3D token 加 track query）掉到 66.8（−6.8），「放哪儿」比「加不加」更关键；换全场景关键点（物体点取仿真真值）得 79.3，高 1.1，预处理却从 &lt;1 CPU-分钟涨到约 4 GPU-小时。仅用 20% 数据时达 75.0%，比基线高 10 个点。解码器本身也学到了东西：10,030 条 rollout 上 ADE 0.734 cm，比零运动基线低 33.0%——相关而已，预测不参与控制。</p>
+<p><strong>这段数字不能怎么读。</strong>四个基准分母不同：RoboTwin2.0 每任务 100 trials、真机每任务 20 trials，一个 trial 就是 5 个点；LIBERO 已近饱和，+0.8 与 +0.1 不构成统计差异，只有 Long 的 +6.6 值得单看；\(\pi_0\) 的 +14.0 与 \(\pi_{0.5}\) 的 +4.6 不可比强弱。Pri4R、GeoPredict 是原论文报告值，本文未重跑。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 目标构造：有运动链加关节角就能零成本造稠密 4D 标签，与用不用 \(\pi\) 系列无关。② 注入范式：<code>stop-gradient</code>、零初始化投影、辅助损失只更新旁路，可原样套到深度预测、成功判别等其它辅助目标。③ 诊断口径：用「ADE 对零运动基线」判解码器有没有学到运动。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 需要可信的本体状态与标定好的运动链，纯视觉示教与封闭 API 机器人都不满足。② 「本体轨迹足以代理场景动力学」在物体主导、可形变、复杂接触下失效。③ 相机与布局扰动增益最小，指望它救感知侧域偏移会失望。</p>
+</div>
+</div>
+<p><strong>与同类 3D 路线的分工。</strong>差别在「什么时候用几何」：<a href="../3dthinkvla/index.html">3DThinkVLA</a> 推理期生成并推理 3D 结构，换来显式空间推理也带来生成不稳；ELAN4D 把几何关在训练期，推理零新输入，代价是「内部是否真形成几何表征」只能靠 CKA 这类间接证据。<a href="../spatialvla/index.html">SpatialVLA</a> 走输入层注入，要求推理期真拿到深度或点云。</p>
+<p><strong>延迟与闭环风险。</strong>支路常驻，每步多一层注意力加一条线性，在 \(\pi_{0.5}\) 规模上大概是百分之几的增量，但<strong>论文未给出</strong>。闭环上它比推理期生成几何更安全：没有生成分支，就不会「3D 推理跑飞带偏动作」，也无 oracle 泄漏。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先验标签。</b>用运动链加关节角生成 \(\mathbf{Y}_t\)，抽 100 条轨迹核对：末端关键点的 FK 位置与该帧上报位姿误差应 &lt;5 mm；超差先修标定。</li>
+<li><b>验证零初始化。</b>第 0 步前向一次，开/关支路的动作输出应完全一致；不一致说明 \(\mathrm{Proj}\) 没真零初始化，早期会破坏预训练策略。</li>
+<li><b>断言梯度隔离。</b>对 \(\mathcal{L}_{\text{track}}\) 单独反传，检查 VLM 与原始动作路径的梯度范数是否为 0；非零即 \(\mathrm{sg}\) 挂错位置。</li>
+<li><b>\(\lambda\) 从小扫。</b>扫 0.05 / 0.1 / 0.2，验收：0.1 时 LIBERO-Plus 不低于基线 +3 且 LIBERO 降幅 &lt;1 点。论文只报 0.1，无敏感性曲线。</li>
+<li><b>测推理增量。</b>batch=1 量开/关支路的延迟与显存；增量 &gt;10% 就先试把 \(\mathrm{Proj}\) 折进主路径权重。换本体则要按拓扑重定 \(K\)（论文 8 / 14 / 7 三套）并单测物体主导类任务。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Zeyuan He, Bowen Yang, Zhirui Fang, Keru Zhou, Lei Jiang, Jingjing Qian, Fan Mo, Junchi Yan, Philip Torr, Xiu Li, Li Jiang, Jialin Yu, "ELAN4D: Embodiment-Centric 4D Supervision for Vision-Language-Action Models via Plug-and-Play Adaptation", arXiv:2605.30484（2026-05 预印本，CoRL 2026 模板）。数字取自 LIBERO-Plus 表、LIBERO 表、RoboTwin2.0 段与雷达图、真机成功率柱状图、消融表、轨迹预测精度表、数据效率图；方法与超参取自第 3 节式 (1)–(4) 与 Implementation Details 段。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../3dthinkvla/index.html">3DThinkVLA · 隐式 3D 思考</a> · <a href="../spatialvla/index.html">SpatialVLA · 3D 位置编码注入</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>

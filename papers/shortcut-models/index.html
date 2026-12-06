@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shortcut Models｜专题四 · 动作头生成路径</title>
+<link rel="stylesheet" href="../../style.css">
+<script src="../../mathjax-config.js"></script>
+<script defer src="../../vendor/mathjax/tex-svg.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="crumb"><a href="../../index.html">VLA 历史记忆</a> / <a href="../flow-head/index.html">专题四 · 动作头生成路径</a> / P1-11</div>
+<div class="eyebrow">Paper Deep Read · 一步扩散：把「走几步」变成网络的一个输入</div>
+<h1>One Step Diffusion via Shortcut Models</h1>
+<p>Kevin Frans、Danijar Hafner、Sergey Levine、Pieter Abbeel（UC Berkeley）· ICLR 2025｜<a href="https://arxiv.org/abs/2410.12557">arXiv:2410.12557</a> · <a href="https://github.com/kvfrans/shortcut-models">代码与权重</a></p>
+</div>
+</header>
+<main>
+<div class="doc-layout">
+<aside class="doc-side">
+<nav class="sidenav">
+<h4>本页目录</h4>
+<a href="#summary">1 核心摘要</a>
+<a href="#stage">2 环节定位</a>
+<a href="#problem">3 问题与动机</a>
+<a href="#method">4 方法拆解</a>
+<a href="#evidence">5 证据与实验</a>
+<a href="#fit">6 优点、局限与 VLA 适配</a>
+<a href="#repro">7 落地清单</a>
+<div class="side-extra">不改老师也不改学生，只多给网络一个标量 \(d\)：同一权重显式学「跨 \(d\) 该跳多远」，大步长标签由自己两次小步拼出，于是 1 步与 128 步共存在一次训练里。</div>
+</nav>
+</aside>
+<article>
+<div class="verdict">
+<div class="vt">决策卡</div>
+<p>把「步长」当条件输入而非训练阶段：\(s_\theta(x_t,t,d)\) 学从 \(x_t\) 到 \(x_{t+d}\) 的平均速度，大步长标签由模型自己两次小步前向复合，一个网络、一次训练同时覆盖 1 步与 128 步。ImageNet-256（DiT-B，FID-50k）128/4/1 步为 15.5 / 28.3 / 40.3，训练只多约 16% 算力；代价是标签来自自身、误差沿 \(\log_2 M\) 层复合，CFG 尺度须训练前定死。</p>
+<dl>
+<dt>最小可复用件</dt><dd>条件化步长的接口（\(t\) 与 \(d\) 一起编码）加自洽目标 \(\mathcal{L}^{\mathrm{S}}\)：\(d=0\) 项退回 flow matching 做地基，\(2d\) 项用 \(\operatorname{stopgrad}\) 的两次小步复合做标签。</dd>
+<dt>主要风险</dt><dd>低维动作上 L2 信号被 \(d=0\) 项主导，可能退化为均值回归；\(t\) 只在 \(d\) 的整数倍上训练，推理若不在同一网格，行为未验证。</dd>
+<dt>复现门槛</dt><dd>官方 JAX 实现与权重齐全，DiT-B 单次训练 1–2 天（TPUv3）；迁到动作头要重扫 bootstrap 比例与 weight decay。</dd>
+</dl>
+</div>
+
+<h2 id="summary">1 核心摘要</h2>
+<p><strong>判定：</strong>一步生成这条线上少见的<strong>单阶段、单网络</strong>方案——不预训练老师、不分蒸馏阶段，代价是多一个条件输入与约 16% 训练算力。</p>
+<p><strong>做了什么：</strong>网络从 \(v_\theta(x_t,t)\) 变成 \(s_\theta(x_t,t,d)\)，\(d\) 是这一次想跨过的时间长度；\(d\to 0\) 退化为 flow matching 的瞬时速度，\(d\) 大时学的是区间平均速度。</p>
+<p><strong>换来什么：</strong>同一组权重可在 128/4/1 步间切换（ImageNet-256 上 15.5 / 28.3 / 40.3），多步不劣于基线 flow，4 步优于 reflow 与 consistency training。</p>
+<p><strong>代价：</strong>标签由模型自身生成，\(d=1\) 时要复合 7 层，误差随层数累积；引导只能用于 \(d=0\)。</p>
+
+<h2 id="stage">2 环节定位</h2>
+<p>它命中<strong>去噪步数</strong>这一格：把「采样几步」从超参变成训练时的输入维度，加速从推理侧挪进目标函数。对<strong>生成路径</strong>只是部分涉及——它不拉直路径，而是让网络沿弯曲路径一步跨过去。</p>
+<div class="flowline"><span class="part">生成路径</span><span class="on">去噪步数</span><span>执行时域</span><span>条件与先验</span><span>动作接口</span><span>评测</span></div>
+<div class="wide">
+<table>
+<tr><th>维度</th><th>Shortcut models 的取值</th></tr>
+<tr><td>信号与单位</td><td>区间平均速度 \(s_\theta(x_t,t,d)\)，归一化时间 \([0,1]\) 上的速度；一次前向位移为 \(s\cdot d\)</td></tr>
+<tr><td>预算或步数</td><td>同一权重支持 \(2^k\) 档步数，最小时间单位 \(M=128\)，共 8 档 \(d\)</td></tr>
+<tr><td>训练是否可免</td><td>不可免；端到端单阶段，比同规模扩散多约 16% 算力</td></tr>
+<tr><td>在线性</td><td>完全因果纯前向，无缓存、不用未来帧；唯一额外状态是标量 \(d\)</td></tr>
+</table>
+</div>
+<p>上游的假设很硬：必须给出噪声到数据的线性插值配对；下游必须接受固定 \(d\) 网格的采样器。</p>
+
+<h2 id="problem">3 问题与动机</h2>
+<p>出发点是一个纯数学事实：flow matching 在最优解上学的是条件期望 \(\bar v_t=\mathbb{E}[v_t\mid x_t]\)，即<strong>当前点所有可能去向的平均</strong>。训练时 \((x_0,x_1)\) 随机配对，故 \(t=0\) 处输入纯噪声时模型只能指向数据集均值。步长小，偏差还能被后续步骤纠正；步长一大，偏差直接跨出去落到若干模式中间——模糊与模式塌缩。作者强调这不是训练不足：<strong>即使目标达到最优，多峰数据上一步生成仍必然失败</strong>。</p>
+<p>已有的绕法都有结构代价。reflow 与知识蒸馏要先把 ODE 完整跑一遍造合成集；progressive distillation 把 \(128\to 64\to\dots\to 1\) 拆成 8 个师生阶段，学生只保留单步能力后多步采样就废了（128 步 FID 302.9）；consistency training 虽是一阶段，却要在<strong>经验配对</strong>上强制一致，每步离散化都留一份不可约偏差。</p>
+<p><strong>本页判断：</strong>它改的是问题表述。不问「怎样把多步模型压成一步」，而问「能不能让跨多远成为输入」。步长一旦是显式条件，\(d\) 大时的目标就不再是数据集均值，而是沿轨迹跨过 \(d\) 的平均速度——这个量由模型自己的小步行为定义，故不需老师，也不在数据模式间做平均。</p>
+
+<h2 id="method">4 方法拆解</h2>
+<img class="figure" src="figures/fig1-overview.png" alt="Shortcut models 与扩散/flow matching 的对比示意：上方沿曲线小步走，下方按步长条件直接跳到对应节点">
+<p class="caption">Figure 1：上为扩散/flow matching 沿弯曲路径小步积分；下为 shortcut 模型以 \(d\) 为条件直接跨到目标时刻，右侧同起点噪声下不同预算的生成结果逐级对齐。</p>
+
+<h3>4.1 输入与条件：多出来的只有一个标量</h3>
+<p>数据在 <code>sd-vae-ft-mse</code> 隐空间里，\(256\times256\times3\) 降到 \(32\times32\times4\)；网络仍是 DiT-B（hidden 768、12 层、12 头），<strong>参数量与基线相同</strong>，唯一改动是把 \((t,d)\) 一起送进时间嵌入。方向约定为 t=0 噪声、t=1 数据：\(x_t=(1-t)x_0+t x_1\)，瞬时速度 \(v_t=x_1-x_0\)。</p>
+<p>\(d\) 不连续取值。最小时间单位 \(M=128\)，于是 \(d\in\{1/128,1/64,\dots,1/2,1\}\) 共 \(\log_2 128+1=8\) 档，网络只需在这 8 个尺度上准确。训练时先采 \(d\)，再只在 \(d\) 的整数倍处采 \(t\)——这既省容量，也把推理锁回同一网格。</p>
+
+<h3>4.2 关键机制：两种情形，一个损失</h3>
+<p>shortcut 定义为区间上的平均速度（论文称「归一化方向」），一步位移写成</p>
+\[ x'_{t+d}=x_t+s(x_t,t,d)\,d \]
+<p>核心恒等式是自洽性：<strong>一次跨 \(2d\) 等于两次跨 \(d\)</strong>，其平均速度即两段速度的算术平均</p>
+\[ s(x_t,t,2d)=\tfrac{1}{2}s(x_t,t,d)+\tfrac{1}{2}s(x'_{t+d},t+d,d) \]
+<p>两种情形写进同一个损失：</p>
+\[ \mathcal{L}^{\mathrm{S}}(\theta)=\mathbb{E}\Big[\underbrace{\|s_\theta(x_t,t,0)-(x_1-x_0)\|^2}_{\text{flow matching}}+\underbrace{\|s_\theta(x_t,t,2d)-s_{\text{target}}\|^2}_{\text{self-consistency}}\Big] \]
+\[ s_{\text{target}}=\operatorname{stopgrad}\!\left(\tfrac{1}{2}s_\theta(x_t,t,d)+\tfrac{1}{2}s_\theta(x'_{t+d},t+d,d)\right),\quad x'_{t+d}=x_t+s_\theta(x_t,t,d)\,d \]
+<p><strong>\(d\) 小</strong>（\(d=0\) 分支）就是普通 flow matching：随机配 \((x_0,x_1)\)、回归经验速度。这一项是地基，保证模型在多步小步时与等价 flow 模型一致。\(d\) 取最小档时，内层两次前向改用 \(d=0\) 查询，即用两个瞬时速度定义 \(2/128\) 的标签，避免最底层也依赖 bootstrap。</p>
+<p><strong>\(d\) 大</strong>时标签由模型自身给出：先按自己的预测走一步得到 \(x'_{t+d}\)，再在这个<strong>预测点</strong>上查询一次，两者平均作为跨 \(2d\) 的目标。只回传被训练的那一侧（\(s_\theta(x_t,t,2d)\)），目标侧被 \(\operatorname{stopgrad}\) 冻结——否则两分支互相追逐，目标随参数漂移。生成目标用 EMA 权重而非当前权重，压住 \(d=0\) 项高方差在 \(d=1\) 处引起的振荡。</p>
+<p><strong>与 consistency models 的分水岭就在这一步。</strong>consistency 把任意 \(x_t\) 直接映射到 \(x_1\)，要求经验配对的两点映射一致；shortcut 不预测终点，只预测跨 \(d\) 走多远，且第二点取在<strong>学到的 ODE 轨迹</strong>上而非数据插值。前者每次离散化都留下数据歧义造成的不可约偏差、bootstrap 需 \(T\) 次，后者只需 \(\log_2 T\) 层。与 progressive distillation 的差别更直接：PD 的步长是<strong>训练阶段</strong>的属性，shortcut 的步长是<strong>输入</strong>的属性，全程一套权重。</p>
+
+<h3>4.3 训练与推理的差异，以及那 16% 从哪来</h3>
+<p>每个训练步：采 \((x_0,x_1,t,d)\)，先算 \(d=0\) 项；对批内一部分样本额外做两次前向合成标签，再在 \(2d\) 上做一次前向加回传。按「反向 ≈ 2 次前向」折算，一次更新约 \(1+2+\tfrac14\times2=3.5\) 个单位，纯扩散为 3，比值约 16%——这就是「自蒸馏但几乎不加钱」的来源。批内比例取 3/4 经验目标、1/4 bootstrap 目标，作者明说比例是可调的稳定旋钮。</p>
+<p>推理极简：\(x\sim\mathcal{N}(0,I)\)，\(t\leftarrow 0\)，\(d\leftarrow 1/M\)，循环 \(M\) 次执行 \(x\leftarrow x+s_\theta(x,t,d)d\)。要几步就换到对应档位，<strong>一步生成就是 \(d=1,t=0\) 的一次前向</strong>，不改任何代码路径。</p>
+<p>两条工程约束：CFG 只在 \(d=0\) 用，大步长下「条件与无条件速度的线性外推」失效，故尺度须训练前定死；\(t\) 的离散网格与 \(d\) 绑定，只在会被查询的时刻训练。</p>
+
+<h3>4.4 失效条件</h3>
+<p>目标是自举的，误差沿复合层数放大：\(d=1/2\) 只复合 1 层，\(d=1\) 要复合 7 层，最外层标签依赖 7 次自身预测的串联。作者靠 weight decay 0.1、EMA 目标、限制 bootstrap 比例压住初始阶段的自举噪声问题，但没给出误差随 \(d\) 增长的定量曲线，别把「一步 40.3」读成「一步没有额外代价」。任意 \(d\)（比如 3 步）未被训练覆盖，所谓「任意预算」应理解为 2 的幂次档。</p>
+
+<h2 id="evidence">5 证据与实验</h2>
+<p>统一口径：DiT-B，CelebA-HQ-256（无条件）与 ImageNet-256（类条件），隐空间用 <code>sd-vae-ft-mse</code>，AdamW、学习率 \(1\times10^{-4}\)、weight decay 0.1；所有对比方法在同一代码库重训、算力对齐，指标 FID-50k（越低越好）。括号是原作者标注的「该目标本不打算支持的工况」。</p>
+<div class="wide">
+<table>
+<tr><th>方法（DiT-B）</th><th>CelebA 128</th><th>CelebA 4</th><th>CelebA 1</th><th>ImageNet 128</th><th>ImageNet 4</th><th>ImageNet 1</th></tr>
+<tr><td>Flow matching</td><td>7.3</td><td>(63.3)</td><td>(280.5)</td><td>17.3</td><td>(108.2)</td><td>(324.8)</td></tr>
+<tr><td>Progressive distillation</td><td>(302.9)</td><td>(251.3)</td><td><b>14.8</b></td><td>(201.9)</td><td>(142.5)</td><td><b>35.6</b></td></tr>
+<tr><td>Reflow</td><td><b>16.1</b></td><td><b>18.4</b></td><td>23.2</td><td><b>16.9</b></td><td><b>32.8</b></td><td>44.8</td></tr>
+<tr><td>Consistency training</td><td>53.7</td><td>19.0</td><td>33.2</td><td>42.8</td><td>43.0</td><td>69.7</td></tr>
+<tr><td>Shortcut（本文）</td><td>6.9</td><td><b>13.8</b></td><td><b>20.5</b></td><td><b>15.5</b></td><td><b>28.3</b></td><td><b>40.3</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 1：DiT-B 同架构同算力下的 FID-50k，按 128/4/1 步三种推理预算比较；括号表示该工况超出方法设计意图。</p>
+<img class="figure" src="figures/fig2-fid-budget.png" alt="CelebA-HQ 上 FID 随去噪步数从 128 降到 1 的变化曲线，flow matching 在低步数急剧恶化">
+<p class="caption">Figure 2：CelebA-HQ 上 FID-50k 随去噪步数减少的变化；flow matching 在 2 步以内急剧恶化，shortcut 曲线平缓，两者在 128 步处几乎重合。</p>
+<p><strong>读法。</strong>①多步不掉：128 步 6.9 略优于同规模 flow 的 7.3，作者猜自洽项起了隐式正则，未验证。②少步领先：4 步与 1 步都优于 reflow 与 consistency training，单阶段没在质量上付学费。③唯一压过它的是 progressive distillation 的 1 步（14.8 / 35.6），代价是丢掉多步能力。三条都只在 256px 图像、单一 backbone 内成立。</p>
+<p><strong>缩放。</strong>DiT-XL（676M）在 ImageNet-256 上做到 128 步 3.8、4 步 7.8、1 步 10.6，比 DiT-B 的 1 步 40.3 大幅改善——bootstrap 方法常见的 rank collapse 至少到 676M 还没出现。但它只训 250 epoch，与 DiT-XL 的 640 epoch 不同算力，不能横向排名。</p>
+<div class="wide">
+<table>
+<tr><th>方法</th><th>步数</th><th>Push-T</th><th>Transport</th></tr>
+<tr><td>Diffusion Policy</td><td>100</td><td><b>0.95</b></td><td><b>1.00</b></td></tr>
+<tr><td>Diffusion Policy</td><td>1</td><td>0.12</td><td>0.00</td></tr>
+<tr><td>LSTM-GMM</td><td>1</td><td>0.67</td><td>0.76</td></tr>
+<tr><td>BET</td><td>1</td><td>0.79</td><td>0.38</td></tr>
+<tr><td>Shortcut Policy</td><td>1</td><td><b>0.87</b></td><td><b>0.80</b></td></tr>
+</table>
+</div>
+<p class="caption">Table 2：两个低维操作任务上的一次前向策略成功率；对照含 100 步扩散策略与既有单步策略。</p>
+<p><strong>这段数字不能怎么读。</strong>FID 是图像指标，与 VLA 只有机制上的对应，不能当动作质量证据；表 2 才是动作侧的直接证据，但它是状态观测、两个低维任务的设定，与像素输入的 VLA 差两级。表 2 暴露的事实是：一步扩散策略几乎不可用（0.12 / 0.00），一步 shortcut 却接近 100 步扩散策略——但任务动作分布是否真多峰，论文没单独分析。</p>
+
+<h2 id="fit">6 优点、局限与 VLA 适配</h2>
+<div class="duo">
+<div>
+<h4>可迁移</h4>
+<p>① 接口极轻：只在时间嵌入上多一路 \(d\)，动作头参数量几乎不变，与 VLA 里「动作专家只占一小块」天然契合。② 预算可选：一套权重同时服务「高频重规划用 1 步」与「关键帧用 4–8 步」，不必训两个模型。③ 目标可移植：\(\mathcal{L}^{\mathrm{S}}\) 与网络结构无关，替换动作损失即可，\(\operatorname{stopgrad}\)、EMA 目标、bootstrap 比例三件套是现成配方。</p>
+</div>
+<div>
+<h4>不成立的前提</h4>
+<p>① 一步保住多峰性在图像上靠高维像素撑住，动作只有 7–14 维，模式分离度低得多，模型可能直接回归条件均值。② 论文的动作实验用状态观测、固定两任务、无语言条件，\(d\) 与视觉-语言特征一起进网络能否被利用未验证。③ 固定 \(d\) 网格与 CFG 训练前定死，在需要在线调引导强度的 VLA 里是硬约束。</p>
+</div>
+</div>
+<p><strong>与同模块方法的取舍。</strong>SnapFlow 走渐进自蒸馏，能在单阶段内把 1 步做稳，但「步数」仍是训练阶段的产物；shortcut 用输入条件换预算弹性，代价是每个 batch 多两次前向。ManiFlow 在 consistency flow 加流形约束；shortcut 用「在自身轨迹上取第二点」绕开同一个坑，却引入误差复合。</p>
+<p><strong>迁到动作头的三个决定。</strong>其一，\(d\) 的编码：动作维度低、时间轴短（chunk 常为 8–16 步），建议取与 chunk 长度挂钩的离散档 \(\{1,1/2,1/4\}\)，别照搬 8 档——档位过密时相邻档标签差异低于动作回归噪声。其二，条件融合：让 \(d\) 走单独投影后与 \(t\) 嵌入拼接，比两者相加更不易互相抵消。其三，多峰性验收：分别测 1 步与 8 步的动作分布，若 1 步方差显著更小，说明多峰被均值化，需下调 bootstrap 比例。</p>
+<p><strong>延迟与闭环风险。</strong>动作头一步化只砍掉动作头内部的迭代，端到端延迟仍受视觉编码与语言前向支配；在 OpenVLA 这类结构里动作头只占单次推理一小部分，「128× 加速」不能直接换算成控制频率。收益在闭环频率：把 10–100 次前向压成 1 次，可让同一控制周期插入更多重规划，或缩短 chunk 提高反应速度——与 AdaVLA、AnyH 互补。风险是误差复合不可观测：1 步生成若落在模式之间，动作仍平滑，只是偏差更大。</p>
+
+<h2 id="repro">7 落地清单</h2>
+<ul class="checklist">
+<li><b>先复现基态再加速度。</b>同一动作头上跑纯 flow matching 的 1/4/8 步曲线作对照；验收：8 步成功率与原始策略差 \(\le2\) pp，1 步明显崩塌（否则任务不多峰，加速无意义）。</li><li><b>\(d\) 的档位按动作维度定。</b>从 \(\{1,1/2,1/4\}\) 三档起步而非 8 档；验收：1 步与 4 步成功率差 \(\le5\) pp。</li>
+<li><b>bootstrap 比例当第一旋钮。</b>按 1/8、1/4、1/2 三档扫，同时开 weight decay 0.1 与 EMA 目标；验收：自洽项损失 20k 步后单调下降，1 步动作分布标准差 \(\ge\) 4 步的 80%。</li>
+<li><b>多峰性单独验。</b>构造两个方向相反的合理示范（绕左/绕右），统计 1 步与 8 步的动作聚类数；若 1 步只剩单簇，提高 bootstrap 权重或退回 2–4 步。</li>
+<li><b>闭环里测一致性。</b>同一初始状态用 1 步与 8 步各跑一遍，比末端位姿，同时记录视觉-语言与动作头的耗时占比；验收：偏差在容差内、时间下降比例与动作头占比一致。</li>
+</ul>
+<div class="srcbox">
+<p><b>来源：</b>Kevin Frans, Danijar Hafner, Sergey Levine, Pieter Abbeel, "One Step Diffusion via Shortcut Models", ICLR 2025, arXiv:2410.12557。数字取自 Table 1（DiT-B 的 FID-50k）、附录 Table 3（DiT-XL 缩放）、Figure 4 与策略成功率表；超参见附录 Table 4。</p>
+</div>
+<p class="pagefoot">相关页面：<a href="../flow-head/index.html">专题四 · 动作头生成路径</a> · <a href="../snapflow/index.html">SnapFlow · 渐进自蒸馏的一步化</a> · <a href="../rectified-flow/index.html">Rectified Flow · 把路径先拉直</a></p>
+</article>
+</div>
+</main>
+</body>
+</html>
