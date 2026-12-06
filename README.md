@@ -1,6 +1,6 @@
 # VLA 历史记忆：论文精读站点
 
-在线入口：[主导航页](https://221zhong.github.io/web-test/)。本站围绕 VLA 的历史信息维护组织为三个可独立阅读的专题：历史关键事件检测、KV Cache 与事件记忆，以及 VLA 的在线记忆。每篇精读均为独立子网页，可持续扩充。
+在线入口：[主导航页](https://221zhong.github.io/web-test/)。本站围绕 VLA 的历史信息维护与动作生成效率组织为四个可独立阅读的专题：历史关键事件检测、KV Cache 与事件记忆、VLA 的在线记忆，以及动作头的生成路径。四个专题共 62 篇精读，每篇均为独立子网页，可持续扩充。
 
 ## 专题一：历史关键事件检测
 
@@ -10,7 +10,7 @@
 
 12 篇精读统一为七节结构（核心摘要 / 事件流水线定位 / 问题与动机 / 方法拆解 / 证据与实验 / 优点局限与 VLA 适配 / 落地清单），左侧为页内粘性目录，页首决策卡给出「最小可复用件 / 主要风险 / 复现门槛」。数字只保留论文报告值，无法核验处标注「未在已核验的公开材料中确认」。
 
-精读正文控制在 2000–3000 字，篇幅主要给方法拆解，效果只留支撑结论的关键数字。方法图优先取作者公开的原图；只有 PDF 排版图时按该 figure 的包围盒精确裁切（不含图注、正文、页眉页脚、页码与相邻图表）。图注只描述图里画了什么，写成「Figure N：…」，不交代图片来源、渲染或裁切方式。
+精读正文控制在 2000–3000 字，篇幅主要给方法拆解（占一半以上），效果只留支撑结论的关键数字。方法图优先取作者公开的原图；只有 PDF 排版图时按该 figure 的包围盒精确裁切（不含图注、正文、页眉页脚、页码与相邻图表）。图注只描述图里画了什么，写成「Figure N：…」，不交代图片来源、渲染或裁切方式。数学公式统一用 MathJax 3 渲染：行内 `\(...\)`、独立 `\[...\]`，禁止用 `<code>` 包裹公式；站点自带 `mathjax-config.js` 与 `vendor/mathjax/tex-svg.js`，不依赖外部 CDN。
 
 | 优先级 | 工作 | 发表信息 | 在线精读页面 | 关注点 |
 | --- | --- | --- | --- | --- |
@@ -69,14 +69,48 @@
 | P2 | RoboMME | ICML 2026 · 2026-03 | [打开网页](https://221zhong.github.io/web-test/papers/robomme/) | 在 π0.5 上横评 14 种 memory variant |
 | P2 | RMBench | arXiv 预印本 · 2026-03 | [打开网页](https://221zhong.github.io/web-test/papers/rmbench/) | 9 个按记忆复杂度分层的任务，适合机制消融 |
 
+## 专题四：动作头生成路径
+
+前三个专题处理「历史怎么进模型」，这一层往下还有一道闸：即便历史、缓存、记忆都到位，动作仍要由 flow matching 或 diffusion 动作头一步一代地积分出来，每次动作块要跑十几次专家前向，延迟直接压在控制频率上。本专题的 22 篇分四组：把执行时域与采样深度当成一对耦合变量来解（模块 A）、把多步积分压成一步（模块 B）、改先验与噪声结构让路径更短或更可信（模块 C）、用 3D／4D 先验换样本效率与泛化（模块 D）。数字均来自各论文自己的 backbone、基准与协议，读任何加速结论都要连同步数、时域、硬件与 batch 一起看，不能横向排名。
+
+专题总览：[动作头生成路径专题](https://221zhong.github.io/web-test/papers/flow-head/)。
+
+| 优先级 | 工作 | 发表信息 | 在线精读页面 | 关注点 |
+| --- | --- | --- | --- | --- |
+| P0 | AdaVLA | arXiv 预印本 · 2026-08 | [打开网页](https://221zhong.github.io/web-test/papers/adavla/) | 按速度场曲率自适应决定积分步数，训练无关地减步 |
+| P0 | Yang et al.（时域 × 采样深度耦合） | arXiv 预印本 · 2026-10 | [打开网页](https://221zhong.github.io/web-test/papers/horizon-sampling/) | 把执行时域与求解器深度当一对变量，给出延迟成本模型 |
+| P0 | SnapFlow | arXiv 预印本 · 2026-04 | [打开网页](https://221zhong.github.io/web-test/papers/snapflow/) | 渐进自蒸馏把 π0 / π0.5 的十步积分压成一步 |
+| P0 | Kinematic MeanFlow | arXiv 预印本 · 2026-10 | [打开网页](https://221zhong.github.io/web-test/papers/kinematic-meanflow/) | 揭示速度场末段加速度激增，据此修正 MeanFlow 才不崩 |
+| P0 | SOAR | arXiv 预印本 · 2026-11 | [打开网页](https://221zhong.github.io/web-test/papers/soar/) | 时序结构先验 + MeanFlow，在 π0.5 上做单步动作生成 |
+| P0 | DiG-Flow | arXiv 预印本 · 2025-12 | [打开网页](https://221zhong.github.io/web-test/papers/dig-flow/) | 观测与动作表征间的传输代价做几何正则与可信度判据 |
+| P0 | Let It Be Simple | arXiv 预印本 · 2026-06 | [打开网页](https://221zhong.github.io/web-test/papers/let-it-be-simple/) | 只把训练时间步分布偏向噪声端，就得到强一步策略 |
+| P1 | AutoHorizon | arXiv 预印本 · 2026-02 | [打开网页](https://221zhong.github.io/web-test/papers/autohorizon/) | 让策略自己判断还能执行多远，按不确定性截断动作块 |
+| P1 | PACE | arXiv 预印本 · 2026-06 | [打开网页](https://221zhong.github.io/web-test/papers/pace/) | 在预测块速度剖面的低速谷切块，让执行长度跟着轨迹换段 |
+| P1 | ChunkTrust | arXiv 预印本 · 2026-09 | [打开网页](https://221zhong.github.io/web-test/papers/chunktrust/) | 用动作专家证据（块内谱稳定性 + 跨块变异系数）免训练推断时域 |
+| P1 | AnyH | arXiv 预印本 · 2026-12 | [打开网页](https://221zhong.github.io/web-test/papers/anyh/) | 把执行时域当条件，一套权重应答任意 H |
+| P1 | Rectified Flow | arXiv 预印本 · 2022-09 | [打开网页](https://221zhong.github.io/web-test/papers/rectified-flow/) | 直线路径与 reflow 的直度理论，一步流的底座 |
+| P1 | Shortcut Models | arXiv 预印本 · 2024-10 | [打开网页](https://221zhong.github.io/web-test/papers/shortcut-models/) | 把步长当作输入条件，单网络单阶段覆盖 1 步与 N 步 |
+| P1 | Consistency Policy | arXiv 预印本 · 2024-05 | [打开网页](https://221zhong.github.io/web-test/papers/consistency-policy/) | 一致性蒸馏把扩散策略压成一步，面向算力受限平台 |
+| P1 | ManiFlow | arXiv 预印本 · 2025-09 | [打开网页](https://221zhong.github.io/web-test/papers/maniflow/) | flow matching 加一致性训练，1–2 步出高维灵巧动作 |
+| P1 | PRIME W0 | arXiv 预印本 · 2026-10 | [打开网页](https://221zhong.github.io/web-test/papers/prime-w0/) | 世界模型逐层 KV 注入与 ADM 协方差结构化噪声的分层条件流 |
+| P2 | DP3 | RSS 2024 · 2024-03 | [打开网页](https://221zhong.github.io/web-test/papers/dp3/) | 点云编码加扩散策略，原生 3D 表征的样本效率基线 |
+| P2 | SpatialVLA | arXiv 预印本 · 2025-01 | [打开网页](https://221zhong.github.io/web-test/papers/spatialvla/) | Ego3D 位置编码与自适应动作网格，把 3D 注入 VLA 输入 |
+| P2 | ELAN4D | arXiv 预印本 · 2026-05 | [打开网页](https://221zhong.github.io/web-test/papers/elan4d/) | 正运动学白送 4D 标签，训练期残差支路加梯度隔离 |
+| P2 | CorridorVLA | arXiv 预印本 · 2026-04 | [打开网页](https://221zhong.github.io/web-test/papers/corridorvla/) | 稀疏空间锚点给生成式动作头划出显式容差区 |
+| P2 | 3DThinkVLA | arXiv 预印本 · 2026-06 | [打开网页](https://221zhong.github.io/web-test/papers/3dthinkvla/) | 3D 思考引导共训，推理期不额外输入几何 |
+| P2 | BridgeVLA++ | arXiv 预印本 · 2026-08 | [打开网页](https://221zhong.github.io/web-test/papers/bridgevla-plus/) | 数据高效、可泛化，时间记忆与空间记忆双支路接入 3D 操控 |
+
 ## 目录结构
 
 ```text
 index.html                 # 主导航
 style.css                  # 共享样式
+mathjax-config.js          # MathJax 3 行内/独立公式配置
+vendor/mathjax/            # 本地 MathJax 3（tex-svg.js，免 CDN）
+papers/<topic-overview>/   # 专题总览（如 papers/flow-head/）
 papers/<paper-slug>/
   ├── index.html           # 单篇精读
   └── figures/             # 原图与网页展示版本
 ```
 
-新增页面时，创建独立子目录并在 [主导航页](https://221zhong.github.io/web-test/) 增加入口即可。
+新增页面时，创建独立子目录、在 [主导航页](https://221zhong.github.io/web-test/) 与对应专题总览增加入口即可。页面统一七节结构、共享 `style.css`，不引入内联样式与外部 CDN；页面规格、验收脚本与中间产物放在工作区上级目录（`tools/`、`outputs/`），不随站点发布，交付前用 `tools/verify_page.py` 校验章节、篇幅、图注、公式与站内链接。
