@@ -45,7 +45,7 @@
 
 <h2 id="summary">1 核心摘要</h2>
 <p><strong>判定：</strong>把 EDM 扩散策略蒸馏成 CTM 学生，单次前向直出动作块；机制可抄，但「一步」换来多模态性收窄与训练成本上升，不是免费加速。</p>
-<p><strong>做了什么</strong>：教师按 EDM 训（\(\boldsymbol{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)、Heun 积分），学生学 \(g_\theta(\mathbf{x}_t,t,s;o)\rightarrow\mathbf{x}_s\)，用「同一条 ODE 上两点须落到同一终点」加原 DSM 损失联合训练；\(t,u\) 取相邻步、\(s\) 任取，是实测最好的组合。</p>
+<p><strong>做了什么</strong>：教师按 EDM 训（\(\pmb{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)、Heun 积分），学生学 \(g_\theta(\mathbf{x}_t,t,s;o)\rightarrow\mathbf{x}_s\)，用「同一条 ODE 上两点须落到同一终点」加原 DSM 损失联合训练；\(t,u\) 取相邻步、\(s\) 任取，是实测最好的组合。</p>
 <p><strong>换来什么</strong>：Square 单步 .92、三步 .96，DDPM 是 .93；NFE 27→1，真机整链路 192 ms→21 ms（9×，纯网络 13.3×）。</p>
 <p><strong>代价</strong>：Tool Hang 单步 .70（DDPM .79），Push-T 单侧模态被抹平，训练更久更不稳；一步采样对初始噪声方差极敏感，必须改低方差采样。</p>
 <h2 id="stage">2 环节定位</h2>
@@ -76,8 +76,8 @@
 <h3>4.1 输入、时间表征与概率流 ODE</h3>
 <p>输入沿用 Diffusion Policy：两帧观测（第三人称 + 腕部，84×84 或 256×256）、末端位姿、夹爪宽度；输出长度 16 的动作块，每步 10 维（位置 3 + 旋转 6 + 夹爪 1）。<strong>没有语言输入</strong>，一策略一任务。</p>
 <p>生成过程写成概率流 ODE（PFODE），前向加噪、反向去噪：</p>
-\[ \mathrm{d}\mathbf{x}_t=\left[\boldsymbol{\mu}(\mathbf{x}_t,t)-\tfrac{1}{2}\sigma(t)^2\nabla\log p_t(\mathbf{x}_t\mid o)\right]\mathrm{d}t \]
-<p>按 EDM 取 \(\boldsymbol{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)，使 \(t\) 足够大时边缘分布逼近标准正态。采样带噪点只需 \(\mathbf{x}_t=\mathbf{x}_0+t\boldsymbol{\epsilon}\)，\(\mathbf{x}_0\) 来自示范数据；送进网络前归一化到单位方差。</p>
+\[ \mathrm{d}\mathbf{x}_t=\left[\pmb{\mu}(\mathbf{x}_t,t)-\tfrac{1}{2}\sigma(t)^2\nabla\log p_t(\mathbf{x}_t\mid o)\right]\mathrm{d}t \]
+<p>按 EDM 取 \(\pmb{\mu}=0\)、\(\sigma(t)=\sqrt{2t}\)，使 \(t\) 足够大时边缘分布逼近标准正态。采样带噪点只需 \(\mathbf{x}_t=\mathbf{x}_0+t\pmb{\epsilon}\)，\(\mathbf{x}_0\) 来自示范数据；送进网络前归一化到单位方差。</p>
 
 <h3>4.2 教师：EDM 与去噪分数匹配</h3>
 <p>教师 \(s_\phi(\mathbf{x}_t,t;o)\) 直接回归 \(\mathbf{x}_0\)，其输出定义 ODE 的导数：</p>

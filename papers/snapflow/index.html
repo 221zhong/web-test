@@ -45,7 +45,7 @@
 
 <h2 id="summary">1 核心摘要</h2>
 <p><strong>判定：</strong>「把求解器删到一步」这条线上代价最轻的改法——不动 VLM、不加教师网络、不加 critic，只改动作专家的训练目标。</p>
-<p><strong>做了什么：</strong>每样本以 \(\alpha=0.5\) 概率按标准流匹配训练（目标 \(\boldsymbol{\epsilon}-\mathbf{x}_0\)，\(s=t\)），否则让当前模型走两个半步 Euler，用「直达该端点的一步速度」作回归目标。<strong>换来：</strong>274 → 83 ms，成功率 97.75% → 98.75%，留出集 MSE 降 33.9%、P95 降 29.4%。<strong>代价：</strong>每步 3 次专家前向，自产目标的质量被教师锁死。</p>
+<p><strong>做了什么：</strong>每样本以 \(\alpha=0.5\) 概率按标准流匹配训练（目标 \(\pmb{\epsilon}-\mathbf{x}_0\)，\(s=t\)），否则让当前模型走两个半步 Euler，用「直达该端点的一步速度」作回归目标。<strong>换来：</strong>274 → 83 ms，成功率 97.75% → 98.75%，留出集 MSE 降 33.9%、P95 降 29.4%。<strong>代价：</strong>每步 3 次专家前向，自产目标的质量被教师锁死。</p>
 
 <h2 id="stage">2 环节定位</h2>
 <p>主命中两格：<strong>生成路径</strong>（多步积分 → 一次回归到端点）与<strong>去噪步数</strong>（10 → 1，本文唯一真正减前向次数的机制）。<strong>条件与先验</strong>部分命中：目的时间 \(s\) 只让网络区分两种目标，不是几何先验；执行时域不动。</p>
@@ -69,15 +69,15 @@
 
 <h3>4.1 输入、条件与两个时间变量</h3>
 <p>动作块 \(\mathbf{x}_0\in\mathbb{R}^{H\times D}\)（\(H=50\)），上下文 \(\mathbf{c}\) 是 VLM 对观测与指令编码出的前缀，每个 chunk 只算一次。线性插值路径</p>
-\[ \mathbf{x}_t=(1-t)\,\mathbf{x}_0+t\,\boldsymbol{\epsilon},\qquad \boldsymbol{\epsilon}\sim\mathcal{N}(\mathbf{0},\mathbf{I}),\quad t\in[0,1] \]
+\[ \mathbf{x}_t=(1-t)\,\mathbf{x}_0+t\,\pmb{\epsilon},\qquad \pmb{\epsilon}\sim\mathcal{N}(\mathbf{0},\mathbf{I}),\quad t\in[0,1] \]
 <p>\(t=1\) 是纯噪声、\(t=0\) 是干净动作，积分沿 \(t\) 递减。\(F_\theta(\mathbf{x}_t,s,t\mid\mathbf{c})\) 输出「从 \(t\) 到目的时间 \(s\) 的平均速度」；\(s=t\) 退化为瞬时速度（标准流匹配），\(s=0\) 是一次走完。训练按概率 \(\alpha\) 二选一，推理固定 \(s=0,t=1\)：</p>
 \[ \hat{\mathbf{x}}_0=\mathbf{x}_1-F_\theta(\mathbf{x}_1,\,s=0,\,t=1\mid\mathbf{c}),\qquad \mathbf{x}_1\sim\mathcal{N}(\mathbf{0},\mathbf{I}) \]
 <p>输入只有纯噪声与 \(c\)，不带历史动作、不带上一块；50 步 chunk 一次出齐。</p>
 
 <h3>4.2 关键机制：把条件速度换成模型自己的边际速度</h3>
-<p>有限跨度一致性目标的原始写法要用真实边际速度 \(\mathbf{u}_t\)，实践中被条件速度 \(\mathbf{v}_t=\boldsymbol{\epsilon}-\mathbf{x}_0\) 顶替。引 FlowConsist 的分解可看出代价：</p>
-\[ \mathcal{L}_{\text{cond}}(\theta)=\underbrace{\mathbb{E}\big[\|\nabla_{\mathbf{x}_t}f_\theta\cdot\mathbf{u}_t+\partial_t f_\theta\|^2\big]}_{\mathcal{L}_{\text{consist}}}+\underbrace{\mathbb{E}\big[\operatorname{Tr}\big(\nabla_{\mathbf{x}_t}f_\theta\,\boldsymbol{\Sigma}_t\,(\nabla_{\mathbf{x}_t}f_\theta)^\top\big)\big]}_{\mathcal{L}_{\text{var}}} \]
-<p>\(\boldsymbol{\Sigma}_t=\operatorname{Cov}(\mathbf{v}_t\mid\mathbf{x}_t,\mathbf{c})\) 一般非零（\(t=0\) 处等于 \(\mathbf{I}\)），第二项便对梯度方向施加正半定惩罚，最优点偏离真正的轨迹一致性。修正即把总导数里的 \(\mathbf{u}_t\) 换成模型自己的估计 \(\mathbf{u}_\theta=F_\theta(\mathbf{x}_t,t,t\mid\mathbf{c})\)：</p>
+<p>有限跨度一致性目标的原始写法要用真实边际速度 \(\mathbf{u}_t\)，实践中被条件速度 \(\mathbf{v}_t=\pmb{\epsilon}-\mathbf{x}_0\) 顶替。引 FlowConsist 的分解可看出代价：</p>
+\[ \mathcal{L}_{\text{cond}}(\theta)=\underbrace{\mathbb{E}\big[\|\nabla_{\mathbf{x}_t}f_\theta\cdot\mathbf{u}_t+\partial_t f_\theta\|^2\big]}_{\mathcal{L}_{\text{consist}}}+\underbrace{\mathbb{E}\big[\operatorname{Tr}\big(\nabla_{\mathbf{x}_t}f_\theta\,\pmb{\Sigma}_t\,(\nabla_{\mathbf{x}_t}f_\theta)^\top\big)\big]}_{\mathcal{L}_{\text{var}}} \]
+<p>\(\pmb{\Sigma}_t=\operatorname{Cov}(\mathbf{v}_t\mid\mathbf{x}_t,\mathbf{c})\) 一般非零（\(t=0\) 处等于 \(\mathbf{I}\)），第二项便对梯度方向施加正半定惩罚，最优点偏离真正的轨迹一致性。修正即把总导数里的 \(\mathbf{u}_t\) 换成模型自己的估计 \(\mathbf{u}_\theta=F_\theta(\mathbf{x}_t,t,t\mid\mathbf{c})\)：</p>
 \[ \mathcal{L}_{\text{consist}}=\mathbb{E}\Big[\big\|F_\theta(\mathbf{x}_t,s,t)-\operatorname{sg}\big(\mathbf{v}_t-(t-s)(\nabla_{\mathbf{x}_t}F_\theta\cdot\mathbf{u}_\theta+\partial_tF_\theta)\big)\big\|^2\Big] \]
 <p>\(\mathbf{u}_\theta\) 并非外借：\(s=t\) 分支恰是标准流匹配损失，其极小点就是 \(\mathbf{u}_t\)，那 \(\alpha\) 比例的样本持续为它供给估计。<strong>两分支互为支撑</strong>：局部场变好，端点目标随之变好。</p>
 
@@ -91,7 +91,7 @@
 
 <h3>4.4 混合损失：一半样本、十分之一权重</h3>
 <p>最终损失按样本抽两种目标，权重不对称：</p>
-\[ (\mathbf{y},w)=\begin{cases}(\boldsymbol{\epsilon}-\mathbf{x}_0,\,1), & s=t\\ (\mathbf{v}_{\text{2E}},\,\lambda), & s=0\end{cases}\qquad \mathcal{L}=\mathbb{E}\big[w\|F_\theta(\mathbf{x}_t,s,t\mid\mathbf{c})-\mathbf{y}\|_2^2\big] \]
+\[ (\mathbf{y},w)=\begin{cases}(\pmb{\epsilon}-\mathbf{x}_0,\,1), & s=t\\ (\mathbf{v}_{\text{2E}},\,\lambda), & s=0\end{cases}\qquad \mathcal{L}=\mathbb{E}\big[w\|F_\theta(\mathbf{x}_t,s,t\mid\mathbf{c})-\mathbf{y}\|_2^2\big] \]
 <p>默认 \(\alpha=0.5\)、\(\lambda=0.1\)，期望是 \(0.5\mathcal{L}_{\text{FM}}+0.05\mathcal{L}_{\text{2E}}\)；有效梯度比约 10:1，是<strong>「少量、轻推」而非对等训练</strong>——论文未解释这个不对称，但消融表明两侧都不能删：纯一致性（\(\alpha=0\)）0.0115、纯流匹配（\(\alpha=1\)）0.0093，都差于默认 0.0077；\(\lambda=1.0\) 反而升到 0.0096。</p>
 <p>让同一网络服务两种目标，靠<strong>目的时间条件</strong>：\(s\) 用与源时间相同的正弦基编码，过零初始化线性层 \(\phi_s\) 加入动作专家的时间通路。第 0 步新增项输出恒为零，预训练预测器逐位保留——这是唯一的结构改动。</p>
 

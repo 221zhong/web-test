@@ -68,7 +68,7 @@
 <p class="caption">Figure 1：左为整体数据流，图像与指令 token 进 VLM 主干，含噪动作 token 进带 Control Layer 的动作专家，两个解码器分别出未来动作与未来 4D 轨迹；中为 Control Layer，紫色残差支路经零初始化线性加回蓝色主路径；右为轨迹解码器，当前 3D 关键点与支路特征各过一层 MLP 后拼接融合。</p>
 
 <h3>4.1 输入与 4D 目标的构造</h3>
-<p>策略每步吃语言 \(\mathbf{L}\)、多视角图像 \(\mathbf{I}_t\)、本体状态 \(\mathbf{q}_t\)，输出 \(H\) 步动作块，每步 \(\mathbf{a}_t=[\Delta\mathbf{x}_t,\Delta\boldsymbol{\theta}_t,g_t]\in\mathbb{R}^7\)；基座是 \(\pi_0\) 与 \(\pi_{0.5}\)，即 PaliGemma 主干加条件 flow matching 的动作专家。</p>
+<p>策略每步吃语言 \(\mathbf{L}\)、多视角图像 \(\mathbf{I}_t\)、本体状态 \(\mathbf{q}_t\)，输出 \(H\) 步动作块，每步 \(\mathbf{a}_t=[\Delta\mathbf{x}_t,\Delta\pmb{\theta}_t,g_t]\in\mathbb{R}^7\)；基座是 \(\pi_0\) 与 \(\pi_{0.5}\)，即 PaliGemma 主干加条件 flow matching 的动作专家。</p>
 <p>4D 的定义就一句：<strong>关键点的三维坐标加时间</strong>。选定本体关键点 \(\mathcal{K}=\{1,\dots,K\}\)（大臂关节加末端），用已知运动链映射到基座系下的笛卡尔位置 \(\mathbf{p}_t^k=\mathrm{FK}_k(\mathbf{q}_t)\in\mathbb{R}^3\)，整组记为 \(\mathbf{P}_\tau\in\mathbb{R}^{K\times 3}\)。目标取<strong>相对当前几何的位移</strong>：</p>
 \[ \Delta\mathbf{P}_{t+h}=\mathbf{P}_{t+h}-\mathbf{P}_t,\qquad \mathbf{Y}_t=\left[\Delta\mathbf{P}_{t+1},\dots,\Delta\mathbf{P}_{t+H}\right]\in\mathbb{R}^{H\times K\times 3} \]
 <p>取相对量有两个好处：与动作块的增量表示同构，量纲对得上；对工作空间中的平移不变，网络不必记绝对坐标。\(K\) 按本体给：LIBERO 与 LIBERO-Plus 取 8（7 关节加 1 末端），RoboTwin2.0 双臂取 14（6+6 关节加 1+1 末端），真机取 7。</p>
